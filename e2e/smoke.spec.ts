@@ -803,3 +803,69 @@ test('create a room, mute/unmute it, leave it, and mute a member on People', asy
   await card.getByRole('button', { name: `Unmute ${agentName}` }).click();
   await expect(card.getByRole('button', { name: `Mute ${agentName}` })).toBeVisible();
 });
+
+test('owner can erase a member from People with typed handle confirmation', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`.toLowerCase();
+  const agentHandle = `er-${tag}`.replace(/[^a-z0-9-]/g, '').slice(0, 24);
+  const agentName = `EraseBot ${tag}`.slice(0, 40);
+  const created = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: agentHandle, displayName: agentName },
+  });
+  expect(created.ok()).toBe(true);
+
+  await page.goto('/#/people');
+  const card = page.locator('.person-card').filter({ hasText: `@${agentHandle}` });
+  const eraseBtn = card.getByRole('button', { name: `Erase ${agentName}` });
+  await eraseBtn.click();
+  const input = card.getByLabel(`Type handle (${agentHandle}) to confirm`);
+  await expect(input).toBeFocused();
+  await noSeriousA11yIssues(page);
+
+  await card.getByRole('button', { name: 'Cancel' }).click();
+  await expect(eraseBtn).toBeFocused();
+
+  await eraseBtn.click();
+  const confirmBtn = card.getByRole('button', { name: 'Erase content' });
+  await expect(confirmBtn).toBeDisabled();
+  await input.fill('wrong-handle');
+  await expect(confirmBtn).toBeDisabled();
+  await input.fill(agentHandle);
+  await expect(confirmBtn).toBeEnabled();
+  await confirmBtn.click();
+
+  await expect(page.locator('#status')).toContainText(`Erased ${agentName}`);
+  await expect(card).toContainText(`@${agentHandle} · revoked`);
+  await noSeriousA11yIssues(page);
+});
+
+test('owner can override a task state with a reason', async ({ page, request }, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const title = `Override task ${info.project.name} ${Date.now()}`;
+  const created = await request.post('/api/tasks', {
+    headers: owner,
+    data: { title, criteria: 'Override check' },
+  });
+  expect(created.ok()).toBe(true);
+  const { task } = await created.json();
+
+  await page.goto(`/#/work/${task.id}`);
+  await page.locator('summary', { hasText: 'Owner override' }).click();
+  await page.getByLabel('Force state').selectOption('needs_handoff');
+  await page.getByLabel('Reason for override').fill('Testing manual handoff');
+  await noSeriousA11yIssues(page);
+  await page.getByRole('button', { name: 'Apply override' }).click();
+
+  await expect(page.locator('#status')).toHaveText('Overrode task state to Needs handoff.');
+  await expect(page.locator('.task-head .pill.state')).toHaveText('Needs handoff');
+  await expect(page.locator('.timeline')).toContainText('Testing manual handoff');
+  await noSeriousA11yIssues(page);
+});

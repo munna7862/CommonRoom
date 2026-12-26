@@ -1048,6 +1048,73 @@ async function taskPage(id) {
           h('button', { type: 'submit' }, 'Add evidence'),
         )
       : null;
+  const overrideForm =
+    me.kind === 'human' && me.role === 'owner'
+      ? (() => {
+          const defaultState = t.state === 'needs_handoff' ? 'todo' : 'needs_handoff';
+          const stateSelect = h(
+            'select',
+            { id: 'override-state' },
+            STATES.map((s) => {
+              const needsClaimant = (s === 'claimed' || s === 'blocked') && !t.claimantId;
+              return h(
+                'option',
+                { value: s, selected: s === defaultState, disabled: needsClaimant },
+                needsClaimant ? `${LABEL[s]} (no claimant)` : LABEL[s],
+              );
+            }),
+          );
+          const reasonInput = h('textarea', {
+            id: 'override-reason',
+            rows: 2,
+            maxlength: 500,
+            required: true,
+          });
+          return h(
+            'details',
+            { class: 'card' },
+            h('summary', {}, 'Owner override'),
+            h(
+              'form',
+              {
+                class: 'stack',
+                'aria-label': 'Owner override',
+                onsubmit: (e) => {
+                  e.preventDefault();
+                  const nextState = stateSelect.value;
+                  const reason = reasonInput.value.trim();
+                  if (!reason) {
+                    say('Enter a reason for the override.');
+                    reasonInput.focus();
+                    return;
+                  }
+                  act(async () => {
+                    await api(`/api/tasks/${t.id}/override`, {
+                      method: 'POST',
+                      body: { state: nextState, reason },
+                      idem: true,
+                    });
+                    if (gen !== navGen) return;
+                    await taskPage(t.id);
+                    if (gen !== navGen) return;
+                    say(`Overrode task state to ${LABEL[nextState]}.`);
+                  });
+                },
+              },
+              h(
+                'p',
+                { class: 'muted' },
+                'Forces a state change and records it in task history and the audit log.',
+              ),
+              h('label', { for: 'override-state' }, 'Force state'),
+              stateSelect,
+              h('label', { for: 'override-reason' }, 'Reason for override'),
+              reasonInput,
+              h('div', { class: 'actions' }, h('button', { type: 'submit' }, 'Apply override')),
+            ),
+          );
+        })()
+      : null;
   setPage(
     gen,
     t.title,
@@ -1078,6 +1145,7 @@ async function taskPage(id) {
     peerForm,
     opinionForm,
     evidenceForm,
+    overrideForm,
     h('h2', {}, 'History'),
     h(
       'ol',
@@ -1435,6 +1503,18 @@ async function peoplePage() {
         ),
       );
     }
+    if (owner && m.role !== 'owner' && m.id !== me.id) {
+      const eraseBtn = h(
+        'button',
+        {
+          type: 'button',
+          'aria-label': `Erase ${m.displayName}`,
+          onclick: () => eraseForm(m, slot, eraseBtn, gen),
+        },
+        'Erase',
+      );
+      buttons.push(eraseBtn);
+    }
     return h(
       'div',
       { class: 'card person-card' },
@@ -1459,6 +1539,72 @@ async function peoplePage() {
   });
   const forms = owner ? [addAgentForm(), addHumanForm()] : [];
   setPage(gen, 'People', myStatusForm(statuses[me.id]), ...cards, ...forms);
+}
+
+/** Owner-only member content erasure with typed handle confirmation. */
+function eraseForm(m, slot, returnFocusTo, gen) {
+  const inputId = `erase-${m.id}-handle`;
+  const confirmInput = h('input', {
+    id: inputId,
+    type: 'text',
+    autocomplete: 'off',
+    required: true,
+  });
+  const submitBtn = h('button', { type: 'submit', disabled: true }, 'Erase content');
+  confirmInput.addEventListener('input', () => {
+    submitBtn.disabled = confirmInput.value !== m.handle;
+  });
+  const form = h(
+    'form',
+    {
+      class: 'stack',
+      'aria-label': `Erase ${m.displayName}`,
+      onsubmit: (e) => {
+        e.preventDefault();
+        if (confirmInput.value !== m.handle) return;
+        act(async () => {
+          const { erased } = await api(`/api/members/${m.id}/erase`, {
+            method: 'POST',
+            body: { confirmHandle: confirmInput.value },
+          });
+          if (gen !== navGen) return;
+          await peoplePage();
+          if (gen !== navGen) return;
+          const parts = [
+            `${erased.messages} ${erased.messages === 1 ? 'message' : 'messages'}`,
+            `${erased.handedOff} ${erased.handedOff === 1 ? 'task' : 'tasks'} handed off`,
+          ];
+          say(`Erased ${m.displayName} (${parts.join(', ')}).`);
+        });
+      },
+    },
+    h('strong', {}, `Erase ${m.displayName}`),
+    h(
+      'p',
+      { class: 'muted' },
+      'Replaces their message, task-note, checklist, and created-task text with a removal marker; removes reactions, mutes, room memberships, and open inbox items; revokes access; and hands off held work. Earlier backups, approvals, and the audit log are kept.',
+    ),
+    h('label', { for: inputId }, `Type handle (${m.handle}) to confirm`),
+    confirmInput,
+    h(
+      'div',
+      { class: 'actions' },
+      submitBtn,
+      h(
+        'button',
+        {
+          type: 'button',
+          onclick: () => {
+            slot.replaceChildren();
+            returnFocusTo.focus();
+          },
+        },
+        'Cancel',
+      ),
+    ),
+  );
+  slot.replaceChildren(form);
+  confirmInput.focus();
 }
 
 function agentStatus(m, path) {
