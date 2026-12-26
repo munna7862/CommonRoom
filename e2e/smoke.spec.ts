@@ -878,3 +878,17 @@ test('owner can override a task state with a reason', async ({ page, request }, 
   await expect(page.locator('.timeline')).toContainText('Testing manual handoff');
   await noSeriousA11yIssues(page);
 });
+
+test('owner can browse and filter the read-only audit log', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/people');
+  await page.getByRole('link', { name: 'Open audit log' }).click();
+  await expect(page.getByRole('heading', { name: 'Audit log' })).toBeVisible();
+  await expect(page.locator('.badge', { hasText: 'session.create' }).first()).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  await page.getByLabel('Action').selectOption('workspace.init');
+  await expect(page.locator('.badge', { hasText: 'workspace.init' })).toHaveCount(1);
+  await expect(page.locator('.badge', { hasText: 'session.create' })).toHaveCount(0);
+  await noSeriousA11yIssues(page);
+});
