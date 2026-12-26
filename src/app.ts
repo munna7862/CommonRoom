@@ -2,6 +2,7 @@ import cookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { approvalRoutes } from './approvals/routes.js';
 import { ApprovalService } from './approvals/service.js';
+import { auditRoutes } from './audit-routes.js';
 import { registerAuth } from './auth/plugin.js';
 import { authRoutes } from './auth/routes.js';
 import { AuthService } from './auth/service.js';
@@ -119,6 +120,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   recapRoutes(app, new RecapService(deps.db, now));
   statusRoutes(app, new StatusService(deps.db, now));
   memberEraseRoutes(app, deps.db, now);
+  auditRoutes(app, deps.db);
   if (deps.mcp) mcpRoutes(app);
   webRoutes(app);
 

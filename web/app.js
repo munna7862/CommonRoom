@@ -1538,7 +1538,20 @@ async function peoplePage() {
     );
   });
   const forms = owner ? [addAgentForm(), addHumanForm()] : [];
-  setPage(gen, 'People', myStatusForm(statuses[me.id]), ...cards, ...forms);
+  const auditLink = owner
+    ? h(
+        'div',
+        { class: 'card' },
+        h('h2', {}, 'Audit log'),
+        h(
+          'p',
+          { class: 'muted' },
+          'Read-only record of workspace actions (no message bodies, tokens, or passwords).',
+        ),
+        h('a', { href: '#/audit' }, 'Open audit log'),
+      )
+    : null;
+  setPage(gen, 'People', myStatusForm(statuses[me.id]), ...cards, auditLink, ...forms);
 }
 
 /** Owner-only member content erasure with typed handle confirmation. */
@@ -2151,6 +2164,135 @@ async function approvalsPage(id) {
   setPage(gen, 'Approvals', note, list, more);
 }
 
+// ---------- audit log (owner only) ----------
+
+function auditTargetLink(action, target) {
+  if (!target) return null;
+  const enc = encodeURIComponent(target);
+  if (action.startsWith('task.')) return h('a', { href: `#/work/${enc}` }, `Task ${target}`);
+  if (action.startsWith('approval.'))
+    return h('a', { href: `#/approvals/${enc}` }, `Approval ${target}`);
+  if (action === 'room.create') return h('a', { href: `#/rooms/${enc}` }, `Room ${target}`);
+  return h('span', { class: 'muted' }, `Target: ${target}`);
+}
+
+async function auditPage() {
+  const gen = navGen;
+  if (me.kind !== 'human' || me.role !== 'owner') {
+    setPage(
+      gen,
+      'Audit log',
+      h('p', { class: 'muted' }, 'Only the workspace owner can view this.'),
+    );
+    return;
+  }
+  const actionPick = h('select', { id: 'audit-action' }, h('option', { value: '' }, 'All actions'));
+  const actorPick = h(
+    'select',
+    { id: 'audit-actor' },
+    h('option', { value: '' }, 'Anyone'),
+    [...members.values()].map((m) =>
+      h('option', { value: m.id }, `${m.displayName} (@${m.handle})`),
+    ),
+  );
+  const list = h('div', {});
+  const more = h('div', { class: 'actions' });
+  let reqGen = 0;
+
+  const load = async (before) => {
+    const myReq = ++reqGen;
+    const params = new URLSearchParams({ limit: '50' });
+    if (actionPick.value) params.set('action', actionPick.value);
+    if (actorPick.value) params.set('actorId', actorPick.value);
+    if (before) params.set('before', before);
+    const page = await api(`/api/audit?${params.toString()}`);
+    if (gen !== navGen || myReq !== reqGen) return;
+    if (page.events.some((e) => e.actorId && !members.has(e.actorId))) {
+      await loadMembers();
+      if (gen !== navGen || myReq !== reqGen) return;
+      const prevActor = actorPick.value;
+      actorPick.replaceChildren(
+        h('option', { value: '' }, 'Anyone'),
+        ...[...members.values()].map((m) =>
+          h('option', { value: m.id }, `${m.displayName} (@${m.handle})`),
+        ),
+      );
+      actorPick.value = prevActor;
+    }
+    if (!before) {
+      const prevAction = actionPick.value;
+      const actions =
+        prevAction && !page.actions.includes(prevAction)
+          ? [...page.actions, prevAction].sort()
+          : page.actions;
+      actionPick.replaceChildren(
+        h('option', { value: '' }, 'All actions'),
+        ...actions.map((a) => h('option', { value: a }, a)),
+      );
+      actionPick.value = prevAction;
+      list.replaceChildren();
+    }
+    if (!before && page.events.length === 0) {
+      list.append(h('p', { class: 'muted' }, 'No matching audit events.'));
+    } else {
+      list.append(
+        ...page.events.map((e) =>
+          h(
+            'div',
+            { class: 'card' },
+            h(
+              'div',
+              { class: 'who-line' },
+              h('span', { class: 'badge' }, e.action),
+              ' ',
+              e.actorId ? personLine(e.actorId) : h('span', {}, 'CommonRoom'),
+              h(
+                'span',
+                { class: 'muted' },
+                ' · ',
+                h('time', { datetime: e.createdAt }, when(e.createdAt)),
+              ),
+            ),
+            e.target
+              ? h('div', { class: 'muted audit-target' }, auditTargetLink(e.action, e.target))
+              : null,
+          ),
+        ),
+      );
+    }
+    more.replaceChildren(
+      page.nextCursor
+        ? h('button', { onclick: () => act(() => load(page.nextCursor)) }, 'Show older events')
+        : '',
+    );
+  };
+
+  actionPick.addEventListener('change', () => act(() => load()));
+  actorPick.addEventListener('change', () => act(() => load()));
+  const filters = h(
+    'div',
+    { class: 'row filters', role: 'search', 'aria-label': 'Filter audit events' },
+    h('label', { for: 'audit-action' }, 'Action'),
+    actionPick,
+    h('label', { for: 'audit-actor' }, 'Actor'),
+    actorPick,
+  );
+  setPage(
+    gen,
+    'Audit log',
+    h('p', {}, h('a', { href: '#/people' }, 'Back to People')),
+    h(
+      'p',
+      { class: 'muted' },
+      'Read-only record of workspace actions. Message bodies, tokens, and passwords are never logged here.',
+    ),
+    filters,
+    list,
+    more,
+  );
+  await load();
+}
+
 // ---------- routing ----------
 
 function route(hash) {
@@ -2167,6 +2309,7 @@ async function render() {
     if (page === 'work') await workPage(id);
     else if (page === 'fun') await funPage();
     else if (page === 'people') await peoplePage();
+    else if (page === 'audit') await auditPage();
     else if (page === 'search') await searchPage();
     else if (page === 'inbox') await inboxPage();
     else if (page === 'pulse') await pulsePage();

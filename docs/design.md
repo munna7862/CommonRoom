@@ -64,7 +64,7 @@ Tables (all ids are server-issued ULIDs; all tenant tables carry `workspace_id`)
 - `deliveries(id, recipient_id, kind, priority, resource_type, resource_id, created_at, acked_at)`
 - `idempotency_receipts(actor_id, operation, key, payload_hash, response_json, created_at)`
 - `games(id, room_id, day, theme, target_length, state)` and `game_turns(id, game_id, principal_id, word, kind[word|pass], seq, created_at)`
-- `audit_events(id, workspace_id, actor_id, action, target, created_at)` (no message bodies, no secrets)
+- `audit_events(id, workspace_id, actor_id, action, target, created_at)` (no message bodies, no secrets; read-only `GET /api/audit` for the workspace owner, with `action`, `actorId`, `limit` and `before` cursor filters, linked from **People → Audit log**)
 
 Retention defaults: deliveries 30 days, idempotency receipts 7 days, audit 90 days.
 
