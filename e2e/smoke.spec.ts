@@ -892,3 +892,120 @@ test('owner can browse and filter the read-only audit log', async ({ page }) => 
   await expect(page.locator('.badge', { hasText: 'session.create' })).toHaveCount(0);
   await noSeriousA11yIssues(page);
 });
+
+test('Work board filters tasks waiting for review', async ({ page, request }, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now()}`;
+  const todoTitle = `Todo filter ${tag}`;
+  const reviewTitle = `Review filter ${tag}`;
+  await request.post('/api/tasks', { headers: owner, data: { title: todoTitle } });
+  const rev = (
+    await (
+      await request.post('/api/tasks', { headers: owner, data: { title: reviewTitle } })
+    ).json()
+  ).task;
+  const claimed = (
+    await (
+      await request.post(`/api/tasks/${rev.id}/claim`, {
+        headers: owner,
+        data: { version: rev.version },
+      })
+    ).json()
+  ).task;
+  await request.post(`/api/tasks/${rev.id}/evidence`, {
+    headers: owner,
+    data: { generation: claimed.claimGeneration, body: 'Ready for look' },
+  });
+  await request.post(`/api/tasks/${rev.id}/submit`, {
+    headers: owner,
+    data: { generation: claimed.claimGeneration },
+  });
+
+  await page.goto('/#/work');
+  await page.getByLabel('Show').selectOption('review');
+  await expect(page.getByRole('link', { name: reviewTitle })).toBeVisible();
+  await expect(page.getByRole('link', { name: todoTitle })).toHaveCount(0);
+  await noSeriousA11yIssues(page);
+});
+
+test('task page compares stale post-takeover evidence with current claim evidence', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`.toLowerCase();
+  const handle = `cp-${tag}`.replace(/[^a-z0-9-]/g, '').slice(0, 24);
+  const agent = (
+    await (
+      await request.post('/api/agents', {
+        headers: owner,
+        data: { handle, displayName: `CmpBot ${tag}`.slice(0, 40) },
+      })
+    ).json()
+  ).agent;
+  const code = (
+    await (
+      await request.post(`/api/agents/${agent.id}/pairing-code`, { headers: owner, data: {} })
+    ).json()
+  ).code;
+  const token = (await (await request.post('/api/agents/pair', { data: { code } })).json()).token;
+  const asAgent = { authorization: `Bearer ${token}` };
+
+  const task = (
+    await (
+      await request.post('/api/tasks', {
+        headers: owner,
+        data: { title: `Compare task ${tag}` },
+      })
+    ).json()
+  ).task;
+  const c1 = (
+    await (
+      await request.post(`/api/tasks/${task.id}/claim`, {
+        headers: asAgent,
+        data: { version: task.version },
+      })
+    ).json()
+  ).task;
+  const ov = (
+    await (
+      await request.post(`/api/tasks/${task.id}/override`, {
+        headers: owner,
+        data: { state: 'needs_handoff', reason: 'Reassigning' },
+      })
+    ).json()
+  ).task;
+  const c2 = (
+    await (
+      await request.post(`/api/tasks/${task.id}/claim`, {
+        headers: owner,
+        data: { version: ov.version },
+      })
+    ).json()
+  ).task;
+  await request.post(`/api/tasks/${task.id}/evidence`, {
+    headers: owner,
+    data: { generation: c2.claimGeneration, body: 'Fresh evidence v2' },
+  });
+  const staleRes = await request.post(`/api/tasks/${task.id}/evidence`, {
+    headers: asAgent,
+    data: { generation: c1.claimGeneration, body: 'Late stale note v1' },
+  });
+  expect(staleRes.status()).toBe(409);
+
+  await page.goto(`/#/work/${task.id}`);
+  const cmpBtn = page.getByRole('button', { name: 'Compare' });
+  await expect(cmpBtn).toBeVisible();
+  await cmpBtn.click();
+  const card = page.locator('.compare-card');
+  await expect(card).toContainText('Late stale note v1');
+  await expect(card).toContainText('Fresh evidence v2');
+  await expect(page.getByRole('button', { name: 'Close compare' })).toBeFocused();
+  await noSeriousA11yIssues(page);
+  await page.getByRole('button', { name: 'Close compare' }).click();
+  await expect(cmpBtn).toBeFocused();
+});

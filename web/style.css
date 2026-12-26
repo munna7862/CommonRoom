@@ -168,8 +168,29 @@ h2 {
 .cols > * {
   min-width: 0;
 }
+.compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 8px;
+}
+.compare-col {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.compare-col h3 {
+  font-size: 0.95rem;
+  margin: 0 0 6px;
+}
+.compare-item p {
+  margin: 4px 0 8px;
+}
 @media (max-width: 720px) {
-  .cols {
+  .cols,
+  .compare-grid {
     grid-template-columns: 1fr;
   }
 }
