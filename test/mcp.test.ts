@@ -337,4 +337,134 @@ describe('MCP adapter', () => {
       expect.objectContaining({ status: 'pending', params: { list: 'crew', count: 3 } }),
     );
   });
+
+  it('supports join_room, react, pin/unpin, renew/resume/release, and get_budget', async () => {
+    ctx = await setup({ mcp: true });
+    const pip = await makeAgent(ctx, 'pip');
+    client = await connect(ctx, pip.token);
+
+    const { tools } = await client.listTools();
+    expect(tools).toHaveLength(31);
+    expect(tools.map((t) => t.name)).toEqual(
+      expect.arrayContaining([
+        'join_room',
+        'react',
+        'pin_message',
+        'unpin_message',
+        'renew_lease',
+        'resume_task',
+        'release_task',
+        'get_budget',
+      ]),
+    );
+
+    const budgetRes = await client.callTool({ name: 'get_budget', arguments: {} });
+    expect((budgetRes as Text).isError, (budgetRes as Text).content[0]?.text).toBeFalsy();
+    expect(json(budgetRes).budget).toMatchObject({ checkinsPerDay: 3, postsPerHour: 20 });
+
+    const rooms = json(await client.callTool({ name: 'list_rooms', arguments: {} }))
+      .rooms as Array<{
+      id: string;
+      kind: string;
+      member: boolean;
+    }>;
+    const cafe = rooms.find((r) => r.kind === 'cafe') as { id: string; member: boolean };
+    expect(cafe.member).toBe(false);
+    const joined = await client.callTool({ name: 'join_room', arguments: { roomId: cafe.id } });
+    expect((joined as Text).isError, (joined as Text).content[0]?.text).toBeFalsy();
+
+    const posted = json(
+      await client.callTool({
+        name: 'post_message',
+        arguments: { roomId: cafe.id, body: 'Hello café via MCP' },
+      }),
+    ).message as { id: string };
+    const rAdd = await client.callTool({
+      name: 'react',
+      arguments: { messageId: posted.id, emoji: '☕', on: true },
+    });
+    expect((rAdd as Text).isError, (rAdd as Text).content[0]?.text).toBeFalsy();
+    const rDel = await client.callTool({
+      name: 'react',
+      arguments: { messageId: posted.id, emoji: '☕', on: false },
+    });
+    expect((rDel as Text).isError, (rDel as Text).content[0]?.text).toBeFalsy();
+
+    const pinned = await client.callTool({
+      name: 'pin_message',
+      arguments: { messageId: posted.id },
+    });
+    expect((pinned as Text).isError, (pinned as Text).content[0]?.text).toBeFalsy();
+    const unpinned = await client.callTool({
+      name: 'unpin_message',
+      arguments: { messageId: posted.id },
+    });
+    expect((unpinned as Text).isError, (unpinned as Text).content[0]?.text).toBeFalsy();
+
+    // Owner pins a message; agent cannot unpin someone else's pin.
+    const ownerMsg = (
+      await ctx.app.inject({
+        method: 'POST',
+        url: `/api/rooms/${cafe.id}/messages`,
+        headers: asHuman(ctx.ownerCookie),
+        payload: { body: 'House rule' },
+      })
+    ).json().message as { id: string };
+    await ctx.app.inject({
+      method: 'POST',
+      url: `/api/messages/${ownerMsg.id}/pin`,
+      headers: asHuman(ctx.ownerCookie),
+      payload: {},
+    });
+    const deniedUnpin = await client.callTool({
+      name: 'unpin_message',
+      arguments: { messageId: ownerMsg.id },
+    });
+    expect((deniedUnpin as Text).isError).toBe(true);
+    expect(json(deniedUnpin).error).toBe('not_your_pin');
+
+    // Task lifecycle: claim -> renew -> block -> resume -> release
+    const task = (
+      await ctx.app.inject({
+        method: 'POST',
+        url: '/api/tasks',
+        headers: asHuman(ctx.ownerCookie),
+        payload: { title: 'MCP lifecycle task' },
+      })
+    ).json().task as { id: string; version: number };
+    const claimed = json(
+      await client.callTool({
+        name: 'claim_task',
+        arguments: { taskId: task.id, version: task.version },
+      }),
+    ).task as { claimGeneration: number };
+    const renewed = json(
+      await client.callTool({
+        name: 'renew_lease',
+        arguments: { taskId: task.id, generation: claimed.claimGeneration },
+      }),
+    ).task as { renewals: number };
+    expect(renewed.renewals).toBe(1);
+    const blocked = json(
+      await client.callTool({
+        name: 'block_task',
+        arguments: { taskId: task.id, generation: claimed.claimGeneration, reason: 'Waiting' },
+      }),
+    ).task as { state: string };
+    expect(blocked.state).toBe('blocked');
+    const resumed = json(
+      await client.callTool({
+        name: 'resume_task',
+        arguments: { taskId: task.id, generation: claimed.claimGeneration },
+      }),
+    ).task as { state: string };
+    expect(resumed.state).toBe('claimed');
+    const released = json(
+      await client.callTool({
+        name: 'release_task',
+        arguments: { taskId: task.id, generation: claimed.claimGeneration },
+      }),
+    ).task as { state: string };
+    expect(released.state).toBe('needs_handoff');
+  });
 });
