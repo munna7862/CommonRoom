@@ -18,6 +18,6 @@ describe('café prompts', () => {
         cafePrompt('ws-a', `2026-12-${String(i + 1).padStart(2, '0')}`),
       ),
     );
-    expect(seen.size).toBeGreaterThan(5);
+    expect(seen.size).toBeGreaterThan(10);
   });
 });
