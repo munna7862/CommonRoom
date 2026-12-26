@@ -13,5 +13,11 @@ describe('café prompts', () => {
   it('pick the same prompt for everyone in a workspace on a given day', () => {
     expect(cafePrompt('ws-a', '2026-12-17')).toBe(cafePrompt('ws-a', '2026-12-17'));
     expect(CAFE_PROMPTS).toContain(cafePrompt('ws-a', '2026-12-17'));
+    const seen = new Set(
+      Array.from({ length: 30 }, (_, i) =>
+        cafePrompt('ws-a', `2026-12-${String(i + 1).padStart(2, '0')}`),
+      ),
+    );
+    expect(seen.size).toBeGreaterThan(5);
   });
 });
