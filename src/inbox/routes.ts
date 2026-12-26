@@ -11,4 +11,9 @@ export function inboxRoutes(app: FastifyInstance, inbox: InboxService) {
   app.post('/api/inbox/ack', async (req) =>
     inbox.ack(requireActor(req), ((req.body ?? {}) as { ids?: unknown }).ids),
   );
+
+  app.get<{ Params: { id: string } }>('/api/agents/:id/inbox-preview', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return inbox.previewFor(requireActor(req), req.params.id);
+  });
 }

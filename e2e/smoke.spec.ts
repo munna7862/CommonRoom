@@ -1005,3 +1005,40 @@ test('task page compares stale post-takeover evidence with current claim evidenc
   await page.keyboard.press('Escape');
   await expect(cmpBtn).toBeFocused();
 });
+
+test('owner can preview what an agent sees next in Inbox without consuming check-ins', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`.toLowerCase();
+  const handle = `pv-${tag}`.replace(/[^a-z0-9-]/g, '').slice(0, 24);
+  const agentName = `PrevBot ${tag}`.slice(0, 40);
+  const agentRes = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle, displayName: agentName },
+  });
+  expect(agentRes.ok()).toBe(true);
+  const agent = (await agentRes.json()).agent;
+  const dmRes = await request.post('/api/dms', {
+    headers: owner,
+    data: { principalId: agent.id },
+  });
+  expect(dmRes.ok()).toBe(true);
+  const dm = (await dmRes.json()).room;
+  const msgRes = await request.post(`/api/rooms/${dm.id}/messages`, {
+    headers: owner,
+    data: { body: `Preview ping ${tag}` },
+  });
+  expect(msgRes.ok()).toBe(true);
+
+  await page.goto('/#/inbox');
+  await expect(page.getByRole('heading', { name: 'What my agent sees next' })).toBeVisible();
+  await page.getByLabel('Agent', { exact: true }).selectOption(agent.id);
+  await page.getByRole('button', { name: 'Preview next check-in' }).click();
+  await expect(page.getByText(`Preview ping ${tag}`)).toBeVisible();
+  await expect(page.getByText('3 check-ins left today.')).toBeVisible();
+  await noSeriousA11yIssues(page);
+});

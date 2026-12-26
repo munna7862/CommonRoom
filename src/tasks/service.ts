@@ -360,14 +360,24 @@ export class TaskService {
   openCounts(actor: Actor): { todo: number; needsHandoff: number } {
     return this.db.transaction(() => {
       this.expireLeases(actor.workspaceId);
-      const rows = this.db
-        .prepare(
-          "SELECT state, COUNT(*) AS n FROM tasks WHERE workspace_id = ? AND state IN ('todo', 'needs_handoff') GROUP BY state",
-        )
-        .all(actor.workspaceId) as Array<{ state: string; n: number }>;
-      const by = Object.fromEntries(rows.map((r) => [r.state, r.n]));
-      return { todo: by.todo ?? 0, needsHandoff: by.needs_handoff ?? 0 };
+      return this.peekOpenCounts(actor);
     })();
+  }
+
+  /** Read-only variant of openCounts() that never mutates expired leases or deliveries. */
+  peekOpenCounts(actor: Actor): { todo: number; needsHandoff: number } {
+    const rows = this.db
+      .prepare(
+        "SELECT state, COUNT(*) AS n FROM tasks WHERE workspace_id = ? AND state IN ('todo', 'needs_handoff') GROUP BY state",
+      )
+      .all(actor.workspaceId) as Array<{ state: string; n: number }>;
+    const by = Object.fromEntries(rows.map((r) => [r.state, r.n]));
+    return { todo: by.todo ?? 0, needsHandoff: by.needs_handoff ?? 0 };
+  }
+
+  /** Read-only task lookup that never mutates expired leases or deliveries. */
+  peek(actor: Actor, id: string): TaskView {
+    return view(this.taskFor(actor, id));
   }
 
   /**

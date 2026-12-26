@@ -134,6 +134,32 @@ export class ApprovalService {
     return `Approval ${approval.status}: ${approval.action}`;
   }
 
+  /**
+   * Read-only excerpt for sponsor/owner inbox preview. Allows paused agents so sponsors can see
+   * pending approvals before resuming, while still refusing revoked or unauthorized principals.
+   */
+  peekExcerpt(actor: Actor, id: string): string {
+    const p = this.db
+      .prepare('SELECT status, kind, role FROM principals WHERE id = ? AND workspace_id = ?')
+      .get(actor.id, actor.workspaceId) as
+      | { status: string; kind: string; role: string }
+      | undefined;
+    if (
+      !p ||
+      (p.status !== 'active' && p.status !== 'paused') ||
+      p.kind !== actor.kind ||
+      p.role !== actor.role
+    ) {
+      throw forbidden('This principal is not authorized.');
+    }
+    const row = this.db
+      .prepare('SELECT * FROM approvals WHERE workspace_id = ? AND id = ?')
+      .get(actor.workspaceId, id) as Row | undefined;
+    if (!row || (!owner(actor) && row.requested_by !== actor.id)) throw notFound();
+    const approval = view(row, this.now());
+    return `Approval ${approval.status}: ${approval.action}`;
+  }
+
   /** Bounded active-approval summary for recovery after an inbox cursor expires. */
   pending(actor: Actor) {
     this.activeActor(actor);

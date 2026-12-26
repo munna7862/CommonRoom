@@ -402,4 +402,123 @@ describe('check-in overview', () => {
       "Waiting for you: 1 approval update and 2 direct messages. It's your turn in the crew chain. 1 task is open to claim and 2 need a handoff. You have 0 check-ins left today.",
     );
   });
+
+  it('lets the sponsor/owner preview an agent inbox without spending a check-in or marking items issued', async () => {
+    await say(owner, workRoom, '@kira preview mention');
+    const preview = await get(owner, `/api/agents/${kira.id}/inbox-preview`);
+    expect(preview.statusCode).toBe(200);
+    expect(preview.headers['cache-control']).toBe('no-store');
+    const body = preview.json();
+    expect(body.agent).toMatchObject({ id: kira.id, handle: 'kira', status: 'active' });
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]).toMatchObject({
+      kind: 'mention',
+      safeExcerpt: '@kira preview mention',
+      redacted: false,
+    });
+    expect(body.checkinsLeftToday).toBe(3);
+
+    // No check-in consumed and no issued_at/acked_at written.
+    expect(
+      (
+        ctx.db
+          .prepare('SELECT COUNT(*) AS n FROM checkins WHERE principal_id = ?')
+          .get(kira.id) as {
+          n: number;
+        }
+      ).n,
+    ).toBe(0);
+    const deliv = ctx.db
+      .prepare('SELECT issued_at, acked_at FROM deliveries WHERE recipient_id = ?')
+      .get(kira.id) as { issued_at: string | null; acked_at: string | null };
+    expect(deliv.issued_at).toBeNull();
+    expect(deliv.acked_at).toBeNull();
+
+    // Another agent cannot preview; human target and unknown ids return 404.
+    expect((await get(asAgent(dot.token), `/api/agents/${kira.id}/inbox-preview`)).statusCode).toBe(
+      403,
+    );
+    expect((await get(owner, `/api/agents/${ctx.ownerId}/inbox-preview`)).statusCode).toBe(404);
+    expect(
+      (await get(owner, '/api/agents/01JMISSINGAGENT00000000000/inbox-preview')).statusCode,
+    ).toBe(404);
+  });
+
+  it('keeps pending approvals visible for paused agents, returns 404 for revoked agents, and never mutates expired leases', async () => {
+    const task = (
+      await post(owner, '/api/tasks', { title: 'Lease check', reviewRequired: false })
+    ).json().task;
+    await post(asAgent(kira.token), `/api/tasks/${task.id}/claim`, { version: task.version });
+    const reqApproval = await post(asAgent(kira.token), '/api/approvals', {
+      action: 'Publish notes',
+      scope: 'docs',
+      expiresAt: new Date(ctx.clock.now().getTime() + 24 * HOUR).toISOString(),
+    });
+    expect(reqApproval.statusCode).toBe(201);
+    const approvalId = reqApproval.json().approval.id as string;
+    await post(owner, `/api/approvals/${approvalId}/decide`, {
+      version: 1,
+      decision: 'approved',
+    });
+
+    await post(owner, `/api/agents/${kira.id}/pause`, {});
+    // Advance past lease expiry; preview MUST NOT flip task state or insert a delivery.
+    ctx.clock.advance(3 * HOUR);
+    const beforeCount = (
+      ctx.db
+        .prepare('SELECT COUNT(*) AS n FROM deliveries WHERE recipient_id = ?')
+        .get(kira.id) as {
+        n: number;
+      }
+    ).n;
+    const preview = await get(owner, `/api/agents/${kira.id}/inbox-preview`);
+    expect(preview.statusCode).toBe(200);
+    const body = preview.json();
+    expect(body.agent.status).toBe('paused');
+    expect(body.items.some((i: { kind: string }) => i.kind === 'approval')).toBe(true);
+    const taskRow = ctx.db.prepare('SELECT state FROM tasks WHERE id = ?').get(task.id) as {
+      state: string;
+    };
+    expect(taskRow.state).toBe('claimed');
+    const afterCount = (
+      ctx.db
+        .prepare('SELECT COUNT(*) AS n FROM deliveries WHERE recipient_id = ?')
+        .get(kira.id) as {
+        n: number;
+      }
+    ).n;
+    expect(afterCount).toBe(beforeCount);
+
+    await post(owner, `/api/agents/${kira.id}/revoke`, {});
+    expect((await get(owner, `/api/agents/${kira.id}/inbox-preview`)).statusCode).toBe(404);
+  });
+
+  it('redacts private messages the viewer cannot read in the preview', async () => {
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/members',
+      headers: owner,
+      payload: { handle: 'sam', displayName: 'Sam', password: 'correct-horse-battery' },
+    });
+    const loginRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { handle: 'sam', password: 'correct-horse-battery' },
+    });
+    const samCookie = `cr_session=${loginRes.cookies.find((c) => c.name === 'cr_session')?.value}`;
+    const sam = asHuman(samCookie);
+
+    // Non-sponsor human cannot preview.
+    expect((await get(sam, `/api/agents/${kira.id}/inbox-preview`)).statusCode).toBe(403);
+
+    // Sam DMs Kira; owner is NOT in that DM, so owner's preview must redact it.
+    const dm = (await post(sam, '/api/dms', { principalId: kira.id })).json().room;
+    await say(sam, dm.id, 'secret between sam and kira');
+    const preview = (await get(owner, `/api/agents/${kira.id}/inbox-preview`)).json();
+    expect(preview.items).toHaveLength(1);
+    expect(preview.items[0].redacted).toBe(true);
+    expect(preview.items[0].resourceId).toBeNull();
+    expect(preview.items[0].safeExcerpt).toBe('Private message (not visible to you)');
+    expect(preview.items[0].safeExcerpt).not.toContain('secret');
+  });
 });

@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
+import { getPrincipal } from '../auth/principals.js';
 import type { Db } from '../db/index.js';
-import { AppError, badRequest, tooMany } from '../domain/errors.js';
+import { AppError, badRequest, forbidden, notFound, tooMany } from '../domain/errors.js';
 import { newId } from '../domain/ids.js';
 import type { Actor } from '../domain/types.js';
 import { hasHiddenChars } from '../domain/validate.js';
@@ -50,6 +51,7 @@ interface DeliveryRow {
 export class InboxService {
   private readonly tokenKey: Buffer;
   private approvalExcerpt?: (actor: Actor, approvalId: string) => string;
+  private approvalPeekExcerpt?: (actor: Actor, approvalId: string) => string;
   private pendingApprovals: (actor: Actor) => { approvals: unknown[]; hasMore: boolean } = () => ({
     approvals: [],
     hasMore: false,
@@ -79,6 +81,10 @@ export class InboxService {
 
   setApprovalExcerpt(fn: (actor: Actor, approvalId: string) => string): void {
     this.approvalExcerpt = fn;
+  }
+
+  setApprovalPeekExcerpt(fn: (actor: Actor, approvalId: string) => string): void {
+    this.approvalPeekExcerpt = fn;
   }
 
   // ---------- writing deliveries ----------
@@ -213,6 +219,155 @@ export class InboxService {
       ...this.overview(actor, unreadCounts, open),
       nextFetchToken: this.token(actor, checkinStart),
     };
+  }
+
+  /**
+   * Sponsor/owner read-only preview of what an agent will receive on its next check-in.
+   * Never records a check-in, never sets issued_at, never mutates tasks/games/deliveries, allows
+   * paused agents to show pending approvals, rejects revoked agents (404), and redacts private
+   * messages, approvals, or game turns that the viewer themselves may not read.
+   */
+  previewFor(viewer: Actor, agentId: string) {
+    const target = getPrincipal(this.db, agentId);
+    if (
+      !target ||
+      target.workspaceId !== viewer.workspaceId ||
+      target.kind !== 'agent' ||
+      target.status === 'revoked'
+    ) {
+      throw notFound('Agent not found.');
+    }
+    if (viewer.kind !== 'human' || (viewer.role !== 'owner' && target.sponsorId !== viewer.id)) {
+      throw forbidden('Only the agent sponsor or workspace owner can preview this inbox.');
+    }
+    const agentActor: Actor = { ...target, via: 'token' };
+    const open = this.tasks.peekOpenCounts(agentActor);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM deliveries WHERE recipient_id = ? AND acked_at IS NULL
+         ORDER BY priority, created_at, id`,
+      )
+      .all(target.id) as DeliveryRow[];
+    const items: Array<{
+      id: string;
+      kind: DeliveryKind;
+      priority: number;
+      resourceType: DeliveryRow['resource_type'];
+      resourceId: string | null;
+      safeExcerpt: string;
+      redacted: boolean;
+      createdAt: string;
+    }> = [];
+    const unreadCounts: Record<string, number> = {};
+    let bytes = 2;
+    let hasMore = false;
+    for (const row of rows) {
+      let agentExcerpt: string;
+      try {
+        agentExcerpt = this.excerptReadOnly(agentActor, row);
+      } catch (err) {
+        if (err instanceof AppError && (err.status === 404 || err.status === 403)) continue;
+        throw err;
+      }
+      unreadCounts[row.kind] = (unreadCounts[row.kind] ?? 0) + 1;
+      if (hasMore) continue;
+
+      // Redact content the viewer themselves cannot see (e.g. a DM with another person).
+      let safeExcerpt = agentExcerpt;
+      let redacted = false;
+      if (row.resource_type === 'message') {
+        try {
+          this.rooms.messageVisibleTo(viewer, row.resource_id);
+        } catch (err) {
+          if (err instanceof AppError && (err.status === 404 || err.status === 403)) {
+            safeExcerpt = 'Private message (not visible to you)';
+            redacted = true;
+          } else {
+            throw err;
+          }
+        }
+      } else if (row.resource_type === 'approval' && this.approvalPeekExcerpt) {
+        try {
+          this.approvalPeekExcerpt(viewer, row.resource_id);
+        } catch (err) {
+          if (err instanceof AppError && (err.status === 404 || err.status === 403)) {
+            safeExcerpt = 'Approval record (not visible to you)';
+            redacted = true;
+          } else {
+            throw err;
+          }
+        }
+      } else if (row.resource_type === 'game') {
+        try {
+          this.games.requireAccess(viewer, row.resource_id);
+        } catch (err) {
+          if (err instanceof AppError && (err.status === 404 || err.status === 403)) {
+            safeExcerpt = 'Your turn in the daily crew chain.';
+            redacted = true;
+          } else {
+            throw err;
+          }
+        }
+      }
+      const item = {
+        id: row.id,
+        kind: row.kind,
+        priority: row.priority,
+        resourceType: row.resource_type,
+        resourceId: redacted ? null : row.resource_id,
+        safeExcerpt,
+        redacted,
+        createdAt: row.created_at,
+      };
+      const size = Buffer.byteLength(JSON.stringify(item)) + (items.length > 0 ? 1 : 0);
+      if (items.length >= MAX_ITEMS || (items.length > 0 && bytes + size > MAX_BYTES)) {
+        hasMore = true;
+        continue;
+      }
+      items.push(item);
+      bytes += size;
+    }
+    return {
+      agent: {
+        id: target.id,
+        handle: target.handle,
+        displayName: target.displayName,
+        status: target.status,
+      },
+      items,
+      hasMore,
+      unreadCounts,
+      ...this.overview(agentActor, unreadCounts, open),
+    };
+  }
+
+  private excerptReadOnly(actor: Actor, row: DeliveryRow): string {
+    switch (row.resource_type) {
+      case 'message': {
+        const m = this.rooms.messageVisibleTo(actor, row.resource_id);
+        return safe(m.body);
+      }
+      case 'task': {
+        const task = this.tasks.peek(actor, row.resource_id);
+        return safe(`${task.title} (${task.state.replace('_', ' ')})`);
+      }
+      case 'game': {
+        const g = this.games.peek(actor, row.resource_id);
+        if (g.state !== 'open' || g.nextPlayerId !== actor.id) {
+          throw new AppError(404, 'not_found', 'No longer your turn.');
+        }
+        return g.nextLetter
+          ? `Your turn in the daily crew chain. Next word starts with "${g.nextLetter}".`
+          : 'Your turn in the daily crew chain. Any word starts it.';
+      }
+      case 'approval': {
+        const fn = this.approvalPeekExcerpt ?? this.approvalExcerpt;
+        if (!fn) throw new AppError(404, 'not_found', 'Approvals are not enabled.');
+        return safe(fn(actor, row.resource_id));
+      }
+      default:
+        return '';
+    }
   }
 
   /** Builds one item, or drops the delivery (acks it) if the actor can no longer see the resource. */
