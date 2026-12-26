@@ -906,6 +906,12 @@ async function workPage(taskId) {
 async function taskPage(id) {
   const gen = navGen;
   const { task: t, checklist, events } = await api(`/api/tasks/${id}`);
+  if (gen !== navGen) return;
+  const referenced = [t.createdBy, t.claimantId, t.peerId, ...events.map((ev) => ev.actorId)];
+  if (referenced.some((mid) => mid && !members.has(mid))) {
+    await loadMembers();
+    if (gen !== navGen) return;
+  }
   const run = (path, body) =>
     act(async () => {
       await api(`/api/tasks/${t.id}/${path}`, { method: 'POST', body, idem: true });
@@ -1126,17 +1132,11 @@ async function taskPage(id) {
     ? currentEvidence
     : events.filter((ev) => ev.kind === 'evidence' && !ev.stale);
   const showCompare = (staleEvent, returnFocusTo) => {
-    const closeBtn = h(
-      'button',
-      {
-        type: 'button',
-        onclick: () => {
-          compareSlot.replaceChildren();
-          returnFocusTo.focus();
-        },
-      },
-      'Close compare',
-    );
+    const close = () => {
+      compareSlot.replaceChildren();
+      returnFocusTo.focus();
+    };
+    const closeBtn = h('button', { type: 'button', onclick: close }, 'Close compare');
     const col = (heading, list, emptyText) =>
       h(
         'div',
@@ -1154,7 +1154,7 @@ async function taskPage(id) {
                     'div',
                     { class: 'muted' },
                     `${ev.actorId ? nameOf(ev.actorId) : 'CommonRoom'}`,
-                    ev.generation !== null ? ` · claim #${ev.generation}` : '',
+                    ev.generation != null ? ` · claim #${ev.generation}` : '',
                     ' · ',
                     h('time', { datetime: ev.at }, when(ev.at)),
                   ),
@@ -1164,9 +1164,25 @@ async function taskPage(id) {
             )
           : h('p', { class: 'muted' }, emptyText),
       );
+    const hasActiveClaim =
+      t.state === 'claimed' || t.state === 'blocked' || t.state === 'in_review';
+    const rightHeading = currentEvidence.length
+      ? hasActiveClaim
+        ? `Current claim evidence (#${t.claimGeneration})`
+        : `Claim #${t.claimGeneration} evidence`
+      : 'Earlier non-stale evidence';
     const card = h(
       'section',
-      { class: 'card compare-card', 'aria-labelledby': 'compare-heading' },
+      {
+        class: 'card compare-card',
+        'aria-labelledby': 'compare-heading',
+        onkeydown: (ev) => {
+          if (ev.key === 'Escape') {
+            ev.stopPropagation();
+            close();
+          }
+        },
+      },
       h('h2', { id: 'compare-heading' }, 'Compare stale update with current evidence'),
       h(
         'p',
@@ -1176,14 +1192,8 @@ async function taskPage(id) {
       h(
         'div',
         { class: 'compare-grid' },
-        col('Posted after takeover (stale)', [staleEvent], ''),
-        col(
-          currentEvidence.length
-            ? `Current claim evidence (#${t.claimGeneration})`
-            : 'Latest non-stale evidence',
-          fallbackEvidence,
-          'No non-stale evidence has been recorded yet.',
-        ),
+        col('Posted after claim ended (stale)', [staleEvent], ''),
+        col(rightHeading, fallbackEvidence, 'No non-stale evidence has been recorded yet.'),
       ),
       h('div', { class: 'actions' }, closeBtn),
     );
@@ -1244,7 +1254,7 @@ async function taskPage(id) {
             ? avatar(e.actorId)
             : h('span', { class: 'avatar', 'aria-hidden': 'true' }, 'CR'),
           h('strong', {}, e.kind.replaceAll('_', ' ')),
-          e.stale ? h('span', { class: 'badge' }, 'posted after takeover') : null,
+          e.stale ? h('span', { class: 'badge' }, 'posted after claim ended') : null,
           h(
             'span',
             { class: 'muted' },

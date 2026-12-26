@@ -553,6 +553,10 @@ ol.timeline > li > p {
   margin: 2px 0 0 calc(1.7rem + 8px);
   overflow-wrap: anywhere;
 }
+ol.timeline > li > .actions {
+  flex-basis: 100%;
+  margin: 4px 0 0 calc(1.7rem + 8px);
+}
 .timeline .avatar {
   margin-inline-start: -30px;
   box-shadow: 0 0 0 3px var(--bg);

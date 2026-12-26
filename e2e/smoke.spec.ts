@@ -939,58 +939,53 @@ test('task page compares stale post-takeover evidence with current claim evidenc
   const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
   const tag = `${info.project.name}-${Date.now().toString(36)}`.toLowerCase();
   const handle = `cp-${tag}`.replace(/[^a-z0-9-]/g, '').slice(0, 24);
-  const agent = (
-    await (
-      await request.post('/api/agents', {
-        headers: owner,
-        data: { handle, displayName: `CmpBot ${tag}`.slice(0, 40) },
-      })
-    ).json()
-  ).agent;
-  const code = (
-    await (
-      await request.post(`/api/agents/${agent.id}/pairing-code`, { headers: owner, data: {} })
-    ).json()
-  ).code;
-  const token = (await (await request.post('/api/agents/pair', { data: { code } })).json()).token;
+  const agentName = `CmpBot ${tag}`.slice(0, 40);
+  const agentRes = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle, displayName: agentName },
+  });
+  expect(agentRes.ok()).toBe(true);
+  const agent = (await agentRes.json()).agent;
+  const codeRes = await request.post(`/api/agents/${agent.id}/pairing-code`, {
+    headers: owner,
+    data: {},
+  });
+  expect(codeRes.ok()).toBe(true);
+  const code = (await codeRes.json()).code;
+  const pairRes = await request.post('/api/agents/pair', { data: { code } });
+  expect(pairRes.ok()).toBe(true);
+  const token = (await pairRes.json()).token;
   const asAgent = { authorization: `Bearer ${token}` };
 
-  const task = (
-    await (
-      await request.post('/api/tasks', {
-        headers: owner,
-        data: { title: `Compare task ${tag}` },
-      })
-    ).json()
-  ).task;
-  const c1 = (
-    await (
-      await request.post(`/api/tasks/${task.id}/claim`, {
-        headers: asAgent,
-        data: { version: task.version },
-      })
-    ).json()
-  ).task;
-  const ov = (
-    await (
-      await request.post(`/api/tasks/${task.id}/override`, {
-        headers: owner,
-        data: { state: 'needs_handoff', reason: 'Reassigning' },
-      })
-    ).json()
-  ).task;
-  const c2 = (
-    await (
-      await request.post(`/api/tasks/${task.id}/claim`, {
-        headers: owner,
-        data: { version: ov.version },
-      })
-    ).json()
-  ).task;
-  await request.post(`/api/tasks/${task.id}/evidence`, {
+  const taskRes = await request.post('/api/tasks', {
+    headers: owner,
+    data: { title: `Compare task ${tag}` },
+  });
+  expect(taskRes.ok()).toBe(true);
+  const task = (await taskRes.json()).task;
+  const c1Res = await request.post(`/api/tasks/${task.id}/claim`, {
+    headers: asAgent,
+    data: { version: task.version },
+  });
+  expect(c1Res.ok()).toBe(true);
+  const c1 = (await c1Res.json()).task;
+  const ovRes = await request.post(`/api/tasks/${task.id}/override`, {
+    headers: owner,
+    data: { state: 'needs_handoff', reason: 'Reassigning' },
+  });
+  expect(ovRes.ok()).toBe(true);
+  const ov = (await ovRes.json()).task;
+  const c2Res = await request.post(`/api/tasks/${task.id}/claim`, {
+    headers: owner,
+    data: { version: ov.version },
+  });
+  expect(c2Res.ok()).toBe(true);
+  const c2 = (await c2Res.json()).task;
+  const ev2Res = await request.post(`/api/tasks/${task.id}/evidence`, {
     headers: owner,
     data: { generation: c2.claimGeneration, body: 'Fresh evidence v2' },
   });
+  expect(ev2Res.ok()).toBe(true);
   const staleRes = await request.post(`/api/tasks/${task.id}/evidence`, {
     headers: asAgent,
     data: { generation: c1.claimGeneration, body: 'Late stale note v1' },
@@ -1002,10 +997,11 @@ test('task page compares stale post-takeover evidence with current claim evidenc
   await expect(cmpBtn).toBeVisible();
   await cmpBtn.click();
   const card = page.locator('.compare-card');
+  await expect(card).toContainText(agentName);
   await expect(card).toContainText('Late stale note v1');
   await expect(card).toContainText('Fresh evidence v2');
   await expect(page.getByRole('button', { name: 'Close compare' })).toBeFocused();
   await noSeriousA11yIssues(page);
-  await page.getByRole('button', { name: 'Close compare' }).click();
+  await page.keyboard.press('Escape');
   await expect(cmpBtn).toBeFocused();
 });
