@@ -1570,9 +1570,13 @@ function eraseForm(m, slot, returnFocusTo, gen) {
           if (gen !== navGen) return;
           await peoplePage();
           if (gen !== navGen) return;
+          const pl = (n, one, many) => `${n} ${n === 1 ? one : many}`;
           const parts = [
-            `${erased.messages} ${erased.messages === 1 ? 'message' : 'messages'}`,
-            `${erased.handedOff} ${erased.handedOff === 1 ? 'task' : 'tasks'} handed off`,
+            pl(erased.messages, 'message', 'messages'),
+            ...(erased.taskNotes ? [pl(erased.taskNotes, 'task note', 'task notes')] : []),
+            ...(erased.tasks ? [pl(erased.tasks, 'task', 'tasks')] : []),
+            ...(erased.reactions ? [pl(erased.reactions, 'reaction', 'reactions')] : []),
+            pl(erased.handedOff, 'task handed off', 'tasks handed off'),
           ];
           say(`Erased ${m.displayName} (${parts.join(', ')}).`);
         });

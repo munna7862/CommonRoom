@@ -821,17 +821,21 @@ test('owner can erase a member from People with typed handle confirmation', asyn
   expect(created.ok()).toBe(true);
 
   await page.goto('/#/people');
+  const ownerCard = page.locator('.person-card').filter({ hasText: `@${HANDLE}` });
+  await expect(ownerCard.getByRole('button', { name: /^Erase / })).toHaveCount(0);
   const card = page.locator('.person-card').filter({ hasText: `@${agentHandle}` });
   const eraseBtn = card.getByRole('button', { name: `Erase ${agentName}` });
   await eraseBtn.click();
   const input = card.getByLabel(`Type handle (${agentHandle}) to confirm`);
   await expect(input).toBeFocused();
+  await input.fill('wrong-handle');
   await noSeriousA11yIssues(page);
 
   await card.getByRole('button', { name: 'Cancel' }).click();
   await expect(eraseBtn).toBeFocused();
 
   await eraseBtn.click();
+  await expect(input).toHaveValue('');
   const confirmBtn = card.getByRole('button', { name: 'Erase content' });
   await expect(confirmBtn).toBeDisabled();
   await input.fill('wrong-handle');
@@ -842,6 +846,7 @@ test('owner can erase a member from People with typed handle confirmation', asyn
 
   await expect(page.locator('#status')).toContainText(`Erased ${agentName}`);
   await expect(card).toContainText(`@${agentHandle} · revoked`);
+  await expect(card.getByRole('button', { name: `Erase ${agentName}` })).toBeVisible();
   await noSeriousA11yIssues(page);
 });
 
@@ -859,7 +864,11 @@ test('owner can override a task state with a reason', async ({ page, request }, 
 
   await page.goto(`/#/work/${task.id}`);
   await page.locator('summary', { hasText: 'Owner override' }).click();
+  await expect(page.getByLabel('Force state').locator('option[value="claimed"]')).toBeDisabled();
   await page.getByLabel('Force state').selectOption('needs_handoff');
+  await page.getByLabel('Reason for override').fill('   ');
+  await page.getByRole('button', { name: 'Apply override' }).click();
+  await expect(page.locator('#status')).toHaveText('Enter a reason for the override.');
   await page.getByLabel('Reason for override').fill('Testing manual handoff');
   await noSeriousA11yIssues(page);
   await page.getByRole('button', { name: 'Apply override' }).click();

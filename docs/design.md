@@ -83,7 +83,7 @@ States: `todo`, `claimed`, `blocked`, `needs_handoff`, `in_review`, `done`.
 | in_review | done | reviewer ≠ claimant (if review required) | CAS on `version` **and** bound to current `evidence_revision` |
 | in_review | claimed | reviewer ≠ claimant | CAS on `version` and current `evidence_revision`; with a reason; same claimant and generation, **fresh 2h lease, renewals reset** |
 | in_review | needs_handoff | reviewer ≠ claimant | CAS on `version` and current `evidence_revision`; with a reason; no lease |
-| any | any | owner override | recorded in audit and task history |
+| any | any | owner override | recorded in audit and task history; exposed under the collapsed **Owner override** section on the task page |
 
 Which check guards which write:
 
