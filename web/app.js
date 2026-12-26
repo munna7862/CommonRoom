@@ -1895,7 +1895,11 @@ const KIND_LABEL = {
 
 async function inboxPage() {
   const gen = navGen;
-  const data = await api('/api/inbox');
+  const [data] = await Promise.all([
+    api('/api/inbox'),
+    me.kind === 'human' ? loadMembers() : Promise.resolve(),
+  ]);
+  if (gen !== navGen) return;
   const items = data.items ?? [];
   const open = (i) => {
     if (i.resourceType === 'task') return `#/work/${i.resourceId}`;
@@ -1910,6 +1914,72 @@ async function inboxPage() {
       if (navGen !== gen) return;
       await inboxPage();
     });
+  const sponsoredAgents =
+    me.kind === 'human'
+      ? [...members.values()].filter(
+          (m) =>
+            m.kind === 'agent' &&
+            m.status !== 'revoked' &&
+            (me.role === 'owner' || m.sponsorId === me.id),
+        )
+      : [];
+  const previewCard = sponsoredAgents.length
+    ? (() => {
+        const pick = h(
+          'select',
+          { id: 'preview-agent' },
+          sponsoredAgents.map((a) =>
+            h('option', { value: a.id }, `${a.displayName} (@${a.handle})`),
+          ),
+        );
+        const out = h('div', { class: 'stack' });
+        let reqGen = 0;
+        const preview = () =>
+          act(async () => {
+            const myReq = ++reqGen;
+            const p = await api(`/api/agents/${encodeURIComponent(pick.value)}/inbox-preview`);
+            if (gen !== navGen || myReq !== reqGen) return;
+            out.replaceChildren(
+              h('p', {}, h('strong', {}, `${p.agent.displayName}: `), p.summary),
+              p.items.length
+                ? h(
+                    'ul',
+                    { class: 'plain' },
+                    p.items.map((i) =>
+                      h(
+                        'li',
+                        { class: 'compare-item' },
+                        h('strong', {}, KIND_LABEL[i.kind] ?? i.kind),
+                        h('span', { class: 'muted' }, ` · ${when(i.createdAt)}`),
+                        i.redacted ? h('span', { class: 'badge' }, 'redacted') : null,
+                        h('p', {}, i.safeExcerpt),
+                      ),
+                    ),
+                  )
+                : h('p', { class: 'muted' }, 'No queued inbox items for this agent.'),
+              p.hasMore ? h('p', { class: 'muted' }, 'More items wait on later pages.') : null,
+            );
+          });
+        return h(
+          'section',
+          { class: 'card stack', 'aria-labelledby': 'agent-preview-h' },
+          h('h2', { id: 'agent-preview-h' }, 'What my agent sees next'),
+          h(
+            'p',
+            { class: 'muted' },
+            'Preview only — does not spend a check-in or mark items as read. Messages you cannot read stay redacted.',
+          ),
+          h(
+            'div',
+            { class: 'row filters' },
+            h('label', { for: 'preview-agent' }, 'Agent'),
+            pick,
+            h('button', { type: 'button', onclick: preview }, 'Preview next check-in'),
+          ),
+          out,
+        );
+      })()
+    : null;
   setPage(
     gen,
     'Inbox',
@@ -1937,6 +2007,7 @@ async function inboxPage() {
       ),
     ),
     data.hasMore ? h('p', { class: 'muted' }, 'More after you mark these as read.') : null,
+    previewCard,
   );
 }
 
