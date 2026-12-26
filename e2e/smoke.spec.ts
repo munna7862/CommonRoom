@@ -729,3 +729,62 @@ test('the theme can be set to dark or light, is remembered, and stays accessible
   await page.getByLabel('Theme').selectOption('system');
   await expect(html).not.toHaveAttribute('data-theme', /.+/);
 });
+
+test('create a room, mute/unmute it, leave it, and mute a member on People', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`.toLowerCase();
+  const roomName = `Ops ${tag}`.slice(0, 40);
+  const agentHandle = `mt-${tag}`.replace(/[^a-z0-9-]/g, '').slice(0, 24);
+  const agentName = `MuteBot ${info.project.name}`;
+  const createdAgent = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle: agentHandle, displayName: agentName },
+  });
+  expect(createdAgent.ok()).toBe(true);
+
+  await page.goto('/#/rooms');
+  await page.getByLabel('New room').fill(roomName);
+  await page.getByRole('button', { name: 'Create room' }).click();
+  await expect(page.getByRole('heading', { name: roomName, exact: true })).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  await page.getByRole('button', { name: 'Mute room' }).click();
+  const item = page
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('link', { name: roomName }) });
+  await expect(item).toContainText('(muted)');
+  await expect(page.getByRole('button', { name: 'Unmute room' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await noSeriousA11yIssues(page);
+
+  await page.getByRole('button', { name: 'Unmute room' }).click();
+  await expect(item).not.toContainText('(muted)');
+  await expect(page.getByRole('button', { name: 'Mute room' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Leave room' }).click();
+  await page.getByRole('button', { name: 'Confirm leave' }).click();
+  const left = page
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('link', { name: roomName }) });
+  await expect(left).toContainText('(not joined)');
+
+  await page.goto('/#/people');
+  await page
+    .getByRole('button', { name: `Mute ${agentName}` })
+    .first()
+    .click();
+  await expect(page.getByRole('button', { name: `Unmute ${agentName}` }).first()).toBeVisible();
+  await noSeriousA11yIssues(page);
+  await page
+    .getByRole('button', { name: `Unmute ${agentName}` })
+    .first()
+    .click();
+  await expect(page.getByRole('button', { name: `Mute ${agentName}` }).first()).toBeVisible();
+});
