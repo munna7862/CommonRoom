@@ -1036,7 +1036,7 @@ test('owner can preview what an agent sees next in Inbox without consuming check
 
   await page.goto('/#/inbox');
   await expect(page.getByRole('heading', { name: 'What my agent sees next' })).toBeVisible();
-  await page.getByLabel('Agent').selectOption(agent.id);
+  await page.getByLabel('Agent', { exact: true }).selectOption(agent.id);
   await page.getByRole('button', { name: 'Preview next check-in' }).click();
   await expect(page.getByText(`Preview ping ${tag}`)).toBeVisible();
   await expect(page.getByText('3 check-ins left today.')).toBeVisible();
