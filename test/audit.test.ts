@@ -132,5 +132,47 @@ describe('audit log API', () => {
         })
       ).statusCode,
     ).toBe(400);
+    for (const bad of ['10.0', '1e1', '-1', '1.5', '0x10']) {
+      expect(
+        (
+          await ctx.app.inject({
+            method: 'GET',
+            url: `/api/audit?limit=${encodeURIComponent(bad)}`,
+            headers: asHuman(ctx.ownerCookie),
+          })
+        ).statusCode,
+      ).toBe(400);
+    }
+
+    const crossActor = (
+      await ctx.app.inject({
+        method: 'GET',
+        url: `/api/audit?actorId=${encodeURIComponent(otherOwnerId)}`,
+        headers: asHuman(ctx.ownerCookie),
+      })
+    ).json();
+    expect(crossActor.events).toEqual([]);
+
+    audit(ctx.db, ctx.workspaceId, null, 'system.check', null, new Date());
+    const sys = (
+      await ctx.app.inject({
+        method: 'GET',
+        url: '/api/audit?action=system.check',
+        headers: asHuman(ctx.ownerCookie),
+      })
+    ).json();
+    expect(sys.events).toHaveLength(1);
+    expect(sys.events[0].actorId).toBeNull();
+    expect(sys.nextCursor).toBeNull();
+
+    const exact = (
+      await ctx.app.inject({
+        method: 'GET',
+        url: `/api/audit?limit=${all.events.length + 1}`,
+        headers: asHuman(ctx.ownerCookie),
+      })
+    ).json();
+    expect(exact.events).toHaveLength(all.events.length + 1);
+    expect(exact.nextCursor).toBeNull();
   });
 });

@@ -2168,16 +2168,17 @@ async function approvalsPage(id) {
 
 function auditTargetLink(action, target) {
   if (!target) return null;
-  if (action.startsWith('task.')) return h('a', { href: `#/work/${target}` }, `Task ${target}`);
+  const enc = encodeURIComponent(target);
+  if (action.startsWith('task.')) return h('a', { href: `#/work/${enc}` }, `Task ${target}`);
   if (action.startsWith('approval.'))
-    return h('a', { href: `#/approvals/${target}` }, `Approval ${target}`);
-  if (action === 'room.create') return h('a', { href: `#/rooms/${target}` }, `Room ${target}`);
+    return h('a', { href: `#/approvals/${enc}` }, `Approval ${target}`);
+  if (action === 'room.create') return h('a', { href: `#/rooms/${enc}` }, `Room ${target}`);
   return h('span', { class: 'muted' }, `Target: ${target}`);
 }
 
 async function auditPage() {
   const gen = navGen;
-  if (me.role !== 'owner') {
+  if (me.kind !== 'human' || me.role !== 'owner') {
     setPage(
       gen,
       'Audit log',
@@ -2196,17 +2197,19 @@ async function auditPage() {
   );
   const list = h('div', {});
   const more = h('div', { class: 'actions' });
+  let reqGen = 0;
 
   const load = async (before) => {
+    const myReq = ++reqGen;
     const params = new URLSearchParams({ limit: '50' });
     if (actionPick.value) params.set('action', actionPick.value);
     if (actorPick.value) params.set('actorId', actorPick.value);
     if (before) params.set('before', before);
     const page = await api(`/api/audit?${params.toString()}`);
-    if (gen !== navGen) return;
+    if (gen !== navGen || myReq !== reqGen) return;
     if (page.events.some((e) => e.actorId && !members.has(e.actorId))) {
       await loadMembers();
-      if (gen !== navGen) return;
+      if (gen !== navGen || myReq !== reqGen) return;
       const prevActor = actorPick.value;
       actorPick.replaceChildren(
         h('option', { value: '' }, 'Anyone'),
@@ -2218,9 +2221,13 @@ async function auditPage() {
     }
     if (!before) {
       const prevAction = actionPick.value;
+      const actions =
+        prevAction && !page.actions.includes(prevAction)
+          ? [...page.actions, prevAction].sort()
+          : page.actions;
       actionPick.replaceChildren(
         h('option', { value: '' }, 'All actions'),
-        ...page.actions.map((a) => h('option', { value: a }, a)),
+        ...actions.map((a) => h('option', { value: a }, a)),
       );
       actionPick.value = prevAction;
       list.replaceChildren();
@@ -2246,7 +2253,9 @@ async function auditPage() {
                 h('time', { datetime: e.createdAt }, when(e.createdAt)),
               ),
             ),
-            e.target ? h('div', { class: 'muted' }, auditTargetLink(e.action, e.target)) : null,
+            e.target
+              ? h('div', { class: 'muted audit-target' }, auditTargetLink(e.action, e.target))
+              : null,
           ),
         ),
       );

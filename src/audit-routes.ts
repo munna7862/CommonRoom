@@ -30,6 +30,9 @@ export function listAuditEvents(
 
   let limit = 50;
   if (opts.limit !== undefined && opts.limit !== '') {
+    if (typeof opts.limit === 'string' && !/^\d+$/.test(opts.limit)) {
+      throw badRequest('limit must be a whole number from 1 to 100.');
+    }
     const n = typeof opts.limit === 'number' ? opts.limit : Number(opts.limit);
     if (!Number.isInteger(n) || n < 1 || n > 100) {
       throw badRequest('limit must be a whole number from 1 to 100.');

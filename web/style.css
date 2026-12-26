@@ -139,6 +139,12 @@ h2 {
   color: var(--muted);
   margin-left: 6px;
 }
+.who-line > .badge:first-child {
+  margin-left: 0;
+}
+.audit-target {
+  overflow-wrap: anywhere;
+}
 .badge.agent {
   color: var(--agent);
   border-color: var(--agent);
