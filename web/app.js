@@ -277,7 +277,13 @@ function loginPage() {
 
 async function roomsPage(roomId) {
   const gen = navGen;
-  const { rooms } = await api('/api/rooms');
+  const [{ rooms }, { mutes }] = await Promise.all([api('/api/rooms'), api('/api/mutes')]);
+  if (gen !== navGen) return;
+  if (rooms.some((r) => r.kind === 'dm' && r.members.some((id) => !members.has(id)))) {
+    await loadMembers();
+    if (gen !== navGen) return;
+  }
+  const mutedRooms = new Set(mutes.filter((m) => m.targetType === 'room').map((m) => m.targetId));
   const mine = rooms.filter((r) => r.member);
   const current = rooms.find((r) => r.id === roomId) ?? mine[0];
 
@@ -294,6 +300,7 @@ async function roomsPage(roomId) {
           r.kind === 'dm' ? `DM: ${dmName(r)}` : r.name,
         ),
         r.member ? null : h('span', { class: 'muted' }, ' (not joined)'),
+        r.member && mutedRooms.has(r.id) ? h('span', { class: 'muted' }, ' (muted)') : null,
         r.member && r.unread && r.id !== current?.id
           ? h('span', { class: 'unread' }, r.unread >= 100 ? '99+ new' : `${r.unread} new`)
           : null,
@@ -301,10 +308,38 @@ async function roomsPage(roomId) {
     ),
   );
 
-  const side = h('div', {}, h('h2', {}, 'Rooms'), list);
+  const createRoom =
+    me.kind === 'human'
+      ? (() => {
+          const name = h('input', { id: 'new-room-name', maxlength: 40, required: true });
+          return h(
+            'form',
+            {
+              class: 'stack card',
+              onsubmit: (e) => {
+                e.preventDefault();
+                act(async () => {
+                  const { room } = await api('/api/rooms', {
+                    method: 'POST',
+                    body: { name: name.value.trim() },
+                  });
+                  name.value = '';
+                  if (gen !== navGen) return;
+                  route(`#/rooms/${room.id}`);
+                });
+              },
+            },
+            h('label', { for: 'new-room-name' }, 'New room'),
+            name,
+            h('button', { type: 'submit' }, 'Create room'),
+          );
+        })()
+      : null;
+
+  const side = h('div', {}, h('h2', {}, 'Rooms'), list, createRoom);
   const body = h('div', {});
   if (!setPage(gen, 'Rooms', h('div', { class: 'cols' }, side, body))) return;
-  if (current) await renderRoom(body, current);
+  if (current) await renderRoom(body, current, mutedRooms.has(current.id));
 }
 
 function dmName(room) {
@@ -312,7 +347,7 @@ function dmName(room) {
   return other ? nameOf(other) : 'you';
 }
 
-async function renderRoom(container, room) {
+async function renderRoom(container, room, knownMuted) {
   if (!room.member) {
     container.replaceChildren(
       h('h2', {}, room.name),
@@ -333,12 +368,77 @@ async function renderRoom(container, room) {
     return;
   }
   const gen = navGen;
-  const [{ messages }, { pins }] = await Promise.all([
+  const [{ messages }, { pins }, muteRes] = await Promise.all([
     api(`/api/rooms/${room.id}/messages?limit=50`),
     api(`/api/rooms/${room.id}/pins`),
+    knownMuted === undefined ? api('/api/mutes') : Promise.resolve(null),
   ]);
   // They may have moved on while this loaded: then draw nothing and mark nothing read.
   if (gen !== navGen || !container.isConnected) return;
+  const roomLabel = room.kind === 'dm' ? `DM with ${dmName(room)}` : room.name;
+  const isMuted =
+    knownMuted ?? muteRes.mutes.some((m) => m.targetType === 'room' && m.targetId === room.id);
+  const roomActions = h('div', { class: 'actions' });
+  const drawRoomActions = (confirmingLeave = false, moveFocus = false) => {
+    const muteBtn = h(
+      'button',
+      {
+        type: 'button',
+        onclick: () =>
+          act(async () => {
+            await api(isMuted ? '/api/mutes/remove' : '/api/mutes', {
+              method: 'POST',
+              body: { targetType: 'room', targetId: room.id },
+            });
+            if (gen !== navGen || !container.isConnected) return;
+            await roomsPage(room.id);
+            if (gen !== navGen) return;
+            say(isMuted ? `Unmuted ${roomLabel}.` : `Muted ${roomLabel}.`);
+          }),
+      },
+      isMuted ? 'Unmute room' : 'Mute room',
+    );
+    const leaveBtn = h(
+      'button',
+      { type: 'button', onclick: () => drawRoomActions(true, true) },
+      'Leave room',
+    );
+    const cancelBtn = h(
+      'button',
+      { type: 'button', onclick: () => drawRoomActions(false, true) },
+      'Cancel',
+    );
+    const leaveControls =
+      room.kind === 'dm'
+        ? []
+        : confirmingLeave
+          ? [
+              h(
+                'button',
+                {
+                  type: 'button',
+                  onclick: () =>
+                    act(async () => {
+                      await api(`/api/rooms/${room.id}/leave`, { method: 'POST', body: {} });
+                      if (gen !== navGen || !container.isConnected) return;
+                      history.replaceState(null, '', '#/rooms');
+                      await roomsPage();
+                      if (gen !== navGen) return;
+                      say(`Left ${roomLabel}.`);
+                    }),
+                },
+                'Confirm leave',
+              ),
+              cancelBtn,
+            ]
+          : [leaveBtn];
+    roomActions.replaceChildren(muteBtn, ...leaveControls);
+    if (moveFocus) {
+      if (confirmingLeave) cancelBtn.focus();
+      else leaveBtn.focus();
+    }
+  };
+  drawRoomActions();
   const box = h('textarea', { id: 'compose', rows: 2, maxlength: 4000, required: true });
   const form = h(
     'form',
@@ -353,7 +453,7 @@ async function renderRoom(container, room) {
             idem: true,
           });
           box.value = '';
-          await renderRoom(container, room);
+          await renderRoom(container, room, isMuted);
         });
       },
     },
@@ -361,10 +461,18 @@ async function renderRoom(container, room) {
     box,
     h('button', { class: 'primary', type: 'submit' }, 'Post'),
   );
-  const feed = h('div', { role: 'log', 'aria-label': `Messages in ${room.name}` });
+  const feed = h('div', { role: 'log', 'aria-label': `Messages in ${roomLabel}` });
   for (const m of [...messages].reverse()) feed.append(messageView(m, room, container));
   container.replaceChildren(
-    h('h2', {}, room.kind === 'dm' ? `DM with ${dmName(room)}` : room.name),
+    h('h2', {}, roomLabel),
+    isMuted
+      ? h(
+          'p',
+          { class: 'muted' },
+          'This room is muted. Conversation pings stay out of your inbox; task and approval items still arrive.',
+        )
+      : null,
+    roomActions,
     pinnedList(pins, room, container),
     feed,
     form,
@@ -1270,11 +1378,20 @@ const statusLine = (st) =>
 
 async function peoplePage() {
   const gen = navGen;
-  const [, { statuses }] = await Promise.all([loadMembers(), api('/api/statuses')]);
+  const [, { statuses }, { mutes }] = await Promise.all([
+    loadMembers(),
+    api('/api/statuses'),
+    api('/api/mutes'),
+  ]);
+  if (gen !== navGen) return;
+  const mutedPeople = new Set(
+    mutes.filter((m) => m.targetType === 'principal').map((m) => m.targetId),
+  );
   const owner = me.role === 'owner';
   const cards = [...members.values()].map((m) => {
     const buttons = [];
     const slot = h('div', {});
+    const isMuted = mutedPeople.has(m.id);
     if (owner && m.kind === 'agent' && m.status !== 'revoked') {
       buttons.push(
         h('button', { onclick: () => act(() => pairing(m)) }, 'Pairing code'),
@@ -1296,12 +1413,46 @@ async function peoplePage() {
     if (m.id !== me.id && m.status === 'active') {
       buttons.push(h('button', { onclick: () => act(() => openDm(m)) }, 'Message'));
     }
+    if (m.id !== me.id && (m.status !== 'revoked' || isMuted)) {
+      buttons.push(
+        h(
+          'button',
+          {
+            type: 'button',
+            'aria-label': isMuted ? `Unmute ${m.displayName}` : `Mute ${m.displayName}`,
+            onclick: () =>
+              act(async () => {
+                await api(isMuted ? '/api/mutes/remove' : '/api/mutes', {
+                  method: 'POST',
+                  body: { targetType: 'principal', targetId: m.id },
+                });
+                if (gen !== navGen) return;
+                say(isMuted ? `Unmuted ${m.displayName}.` : `Muted ${m.displayName}.`);
+                await peoplePage();
+              }),
+          },
+          isMuted ? 'Unmute' : 'Mute',
+        ),
+      );
+    }
     return h(
       'div',
       { class: 'card person-card' },
       h('div', { class: 'person-head' }, avatar(m.id), personLine(m.id)),
       statusLine(statuses[m.id]),
-      h('div', { class: 'muted' }, `@${m.handle} · ${m.status}`),
+      h(
+        'div',
+        { class: 'muted' },
+        `@${m.handle} · ${m.status}`,
+        isMuted ? h('span', { class: 'badge' }, 'muted') : null,
+      ),
+      isMuted
+        ? h(
+            'p',
+            { class: 'muted' },
+            'Muted: conversation pings stay out of your inbox; task and approval items still arrive.',
+          )
+        : null,
       buttons.length ? h('div', { class: 'actions' }, buttons) : null,
       slot,
     );

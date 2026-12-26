@@ -159,6 +159,9 @@ h2 {
   grid-template-columns: 220px 1fr;
   gap: 16px;
 }
+.cols > * {
+  min-width: 0;
+}
 @media (max-width: 720px) {
   .cols {
     grid-template-columns: 1fr;
@@ -203,6 +206,10 @@ form.stack {
   display: grid;
   gap: 8px;
   max-width: 520px;
+}
+form.stack input {
+  width: 100%;
+  min-width: 0;
 }
 form.row {
   display: flex;
