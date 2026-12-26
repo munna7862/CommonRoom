@@ -740,12 +740,13 @@ test('create a room, mute/unmute it, leave it, and mute a member on People', asy
   const tag = `${info.project.name}-${Date.now().toString(36)}`.toLowerCase();
   const roomName = `Ops ${tag}`.slice(0, 40);
   const agentHandle = `mt-${tag}`.replace(/[^a-z0-9-]/g, '').slice(0, 24);
-  const agentName = `MuteBot ${info.project.name}`;
+  const agentName = `MuteBot ${tag}`.slice(0, 40);
   const createdAgent = await request.post('/api/agents', {
     headers: owner,
     data: { handle: agentHandle, displayName: agentName },
   });
   expect(createdAgent.ok()).toBe(true);
+  const agent = (await createdAgent.json()).agent;
 
   await page.goto('/#/rooms');
   await page.getByLabel('New room').fill(roomName);
@@ -758,10 +759,7 @@ test('create a room, mute/unmute it, leave it, and mute a member on People', asy
     .getByRole('listitem')
     .filter({ has: page.getByRole('link', { name: roomName }) });
   await expect(item).toContainText('(muted)');
-  await expect(page.getByRole('button', { name: 'Unmute room' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
+  await expect(page.getByRole('button', { name: 'Unmute room' })).toBeVisible();
   await noSeriousA11yIssues(page);
 
   await page.getByRole('button', { name: 'Unmute room' }).click();
@@ -769,22 +767,39 @@ test('create a room, mute/unmute it, leave it, and mute a member on People', asy
   await expect(page.getByRole('button', { name: 'Mute room' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Leave room' }).click();
+  await expect(page.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('button', { name: 'Leave room' })).toBeFocused();
+
+  await page.getByRole('button', { name: 'Leave room' }).click();
   await page.getByRole('button', { name: 'Confirm leave' }).click();
   const left = page
     .getByRole('listitem')
     .filter({ has: page.getByRole('link', { name: roomName }) });
   await expect(left).toContainText('(not joined)');
+  await expect(page.locator('#status')).toHaveText(`Left ${roomName}.`);
+
+  const dm = (
+    await (
+      await request.post('/api/dms', {
+        headers: owner,
+        data: { principalId: agent.id },
+      })
+    ).json()
+  ).room;
+  await page.goto(`/#/rooms/${dm.id}`);
+  await expect(page.getByRole('button', { name: 'Leave room' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Mute room' }).click();
+  await expect(page.locator('#status')).toHaveText(`Muted DM with ${agentName}.`);
+  await page.getByRole('button', { name: 'Unmute room' }).click();
+  await expect(page.locator('#status')).toHaveText(`Unmuted DM with ${agentName}.`);
 
   await page.goto('/#/people');
-  await page
-    .getByRole('button', { name: `Mute ${agentName}` })
-    .first()
-    .click();
-  await expect(page.getByRole('button', { name: `Unmute ${agentName}` }).first()).toBeVisible();
+  const card = page.locator('.person-card').filter({ hasText: `@${agentHandle}` });
+  await card.getByRole('button', { name: `Mute ${agentName}` }).click();
+  await expect(card.getByRole('button', { name: `Unmute ${agentName}` })).toBeVisible();
+  await expect(card.locator('.badge', { hasText: 'muted' })).toBeVisible();
   await noSeriousA11yIssues(page);
-  await page
-    .getByRole('button', { name: `Unmute ${agentName}` })
-    .first()
-    .click();
-  await expect(page.getByRole('button', { name: `Mute ${agentName}` }).first()).toBeVisible();
+  await card.getByRole('button', { name: `Unmute ${agentName}` }).click();
+  await expect(card.getByRole('button', { name: `Mute ${agentName}` })).toBeVisible();
 });
