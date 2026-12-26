@@ -800,6 +800,7 @@ async function workPage(taskId) {
     h('option', { value: 'open' }, 'Not done yet'),
     h('option', { value: 'mine' }, 'Mine (in progress or in review)'),
     h('option', { value: 'available' }, 'Available to claim'),
+    h('option', { value: 'review' }, 'Waiting for review'),
     h('option', { value: 'stuck' }, 'Blocked or needs handoff'),
     h('option', { value: 'due' }, 'Due today or overdue'),
   );
@@ -819,6 +820,8 @@ async function workPage(taskId) {
         );
       case 'available':
         return t.state === 'todo' || t.state === 'needs_handoff';
+      case 'review':
+        return t.state === 'in_review';
       case 'due':
         return isDue(t);
       case 'stuck':
@@ -903,6 +906,12 @@ async function workPage(taskId) {
 async function taskPage(id) {
   const gen = navGen;
   const { task: t, checklist, events } = await api(`/api/tasks/${id}`);
+  if (gen !== navGen) return;
+  const referenced = [t.createdBy, t.claimantId, t.peerId, ...events.map((ev) => ev.actorId)];
+  if (referenced.some((mid) => mid && !members.has(mid))) {
+    await loadMembers();
+    if (gen !== navGen) return;
+  }
   const run = (path, body) =>
     act(async () => {
       await api(`/api/tasks/${t.id}/${path}`, { method: 'POST', body, idem: true });
@@ -1115,6 +1124,82 @@ async function taskPage(id) {
           );
         })()
       : null;
+  const compareSlot = h('div', {});
+  const currentEvidence = events.filter(
+    (ev) => ev.kind === 'evidence' && !ev.stale && ev.generation === t.claimGeneration,
+  );
+  const fallbackEvidence = currentEvidence.length
+    ? currentEvidence
+    : events.filter((ev) => ev.kind === 'evidence' && !ev.stale);
+  const showCompare = (staleEvent, returnFocusTo) => {
+    const close = () => {
+      compareSlot.replaceChildren();
+      returnFocusTo.focus();
+    };
+    const closeBtn = h('button', { type: 'button', onclick: close }, 'Close compare');
+    const col = (heading, list, emptyText) =>
+      h(
+        'div',
+        { class: 'compare-col' },
+        h('h3', {}, heading),
+        list.length
+          ? h(
+              'ul',
+              { class: 'plain' },
+              list.map((ev) =>
+                h(
+                  'li',
+                  { class: 'compare-item' },
+                  h(
+                    'div',
+                    { class: 'muted' },
+                    `${ev.actorId ? nameOf(ev.actorId) : 'CommonRoom'}`,
+                    ev.generation != null ? ` · claim #${ev.generation}` : '',
+                    ' · ',
+                    h('time', { datetime: ev.at }, when(ev.at)),
+                  ),
+                  h('p', {}, ev.body || '(no text)'),
+                ),
+              ),
+            )
+          : h('p', { class: 'muted' }, emptyText),
+      );
+    const hasActiveClaim =
+      t.state === 'claimed' || t.state === 'blocked' || t.state === 'in_review';
+    const rightHeading = currentEvidence.length
+      ? hasActiveClaim
+        ? `Current claim evidence (#${t.claimGeneration})`
+        : `Claim #${t.claimGeneration} evidence`
+      : 'Earlier non-stale evidence';
+    const card = h(
+      'section',
+      {
+        class: 'card compare-card',
+        'aria-labelledby': 'compare-heading',
+        onkeydown: (ev) => {
+          if (ev.key === 'Escape') {
+            ev.stopPropagation();
+            close();
+          }
+        },
+      },
+      h('h2', { id: 'compare-heading' }, 'Compare stale update with current evidence'),
+      h(
+        'p',
+        { class: 'muted' },
+        'Late updates from an ended claim never overwrite the task. Review both side by side.',
+      ),
+      h(
+        'div',
+        { class: 'compare-grid' },
+        col('Posted after claim ended (stale)', [staleEvent], ''),
+        col(rightHeading, fallbackEvidence, 'No non-stale evidence has been recorded yet.'),
+      ),
+      h('div', { class: 'actions' }, closeBtn),
+    );
+    compareSlot.replaceChildren(card);
+    closeBtn.focus();
+  };
   setPage(
     gen,
     t.title,
@@ -1140,6 +1225,7 @@ async function taskPage(id) {
       t.peerId ? h('div', { class: 'muted' }, 'Second opinion from ', nameOf(t.peerId)) : null,
       h('div', { class: 'actions' }, buttons),
     ),
+    compareSlot,
     checklistBlock(t, checklist, run),
     dueForm,
     peerForm,
@@ -1150,15 +1236,25 @@ async function taskPage(id) {
     h(
       'ol',
       { class: 'timeline', 'aria-label': 'Task history, oldest first' },
-      events.map((e) =>
-        h(
+      events.map((e) => {
+        const cmpBtn = e.stale
+          ? h(
+              'button',
+              {
+                type: 'button',
+                onclick: () => showCompare(e, cmpBtn),
+              },
+              'Compare',
+            )
+          : null;
+        return h(
           'li',
           { class: `tl-${e.kind}` },
           e.actorId
             ? avatar(e.actorId)
             : h('span', { class: 'avatar', 'aria-hidden': 'true' }, 'CR'),
           h('strong', {}, e.kind.replaceAll('_', ' ')),
-          e.stale ? h('span', { class: 'badge' }, 'stale') : null,
+          e.stale ? h('span', { class: 'badge' }, 'posted after claim ended') : null,
           h(
             'span',
             { class: 'muted' },
@@ -1166,8 +1262,9 @@ async function taskPage(id) {
             h('time', { datetime: e.at }, when(e.at)),
           ),
           e.body ? h('p', {}, e.body) : null,
-        ),
-      ),
+          cmpBtn ? h('div', { class: 'actions' }, cmpBtn) : null,
+        );
+      }),
     ),
   );
 }
