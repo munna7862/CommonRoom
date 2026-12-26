@@ -279,6 +279,10 @@ async function roomsPage(roomId) {
   const gen = navGen;
   const [{ rooms }, { mutes }] = await Promise.all([api('/api/rooms'), api('/api/mutes')]);
   if (gen !== navGen) return;
+  if (rooms.some((r) => r.kind === 'dm' && r.members.some((id) => !members.has(id)))) {
+    await loadMembers();
+    if (gen !== navGen) return;
+  }
   const mutedRooms = new Set(mutes.filter((m) => m.targetType === 'room').map((m) => m.targetId));
   const mine = rooms.filter((r) => r.member);
   const current = rooms.find((r) => r.id === roomId) ?? mine[0];
@@ -388,6 +392,7 @@ async function renderRoom(container, room, knownMuted) {
             });
             if (gen !== navGen || !container.isConnected) return;
             await roomsPage(room.id);
+            if (gen !== navGen) return;
             say(isMuted ? `Unmuted ${roomLabel}.` : `Muted ${roomLabel}.`);
           }),
       },
@@ -418,6 +423,7 @@ async function renderRoom(container, room, knownMuted) {
                       if (gen !== navGen || !container.isConnected) return;
                       history.replaceState(null, '', '#/rooms');
                       await roomsPage();
+                      if (gen !== navGen) return;
                       say(`Left ${roomLabel}.`);
                     }),
                 },
