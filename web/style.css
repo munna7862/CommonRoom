@@ -185,6 +185,9 @@ h2 {
   font-size: 0.95rem;
   margin: 0 0 6px;
 }
+.compare-item {
+  overflow-wrap: anywhere;
+}
 .compare-item p {
   margin: 4px 0 8px;
 }
@@ -212,6 +215,9 @@ select {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 7px 10px;
+}
+select {
+  max-width: 100%;
 }
 button {
   cursor: pointer;

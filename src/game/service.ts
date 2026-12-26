@@ -93,6 +93,12 @@ export class GameService {
     })();
   }
 
+  /** Read-only game lookup that never closes rounds, records timeouts, or creates deliveries. */
+  peek(actor: Actor, gameId: string) {
+    const game = this.gameFor(actor, gameId);
+    return this.view(game.id);
+  }
+
   /** Rounds from earlier days end when the day does, so nobody can keep playing them. */
   private closeOldRounds(roomId: string, day: string): void {
     this.db

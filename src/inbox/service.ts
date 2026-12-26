@@ -51,6 +51,7 @@ interface DeliveryRow {
 export class InboxService {
   private readonly tokenKey: Buffer;
   private approvalExcerpt?: (actor: Actor, approvalId: string) => string;
+  private approvalPeekExcerpt?: (actor: Actor, approvalId: string) => string;
   private pendingApprovals: (actor: Actor) => { approvals: unknown[]; hasMore: boolean } = () => ({
     approvals: [],
     hasMore: false,
@@ -80,6 +81,10 @@ export class InboxService {
 
   setApprovalExcerpt(fn: (actor: Actor, approvalId: string) => string): void {
     this.approvalExcerpt = fn;
+  }
+
+  setApprovalPeekExcerpt(fn: (actor: Actor, approvalId: string) => string): void {
+    this.approvalPeekExcerpt = fn;
   }
 
   // ---------- writing deliveries ----------
@@ -218,19 +223,25 @@ export class InboxService {
 
   /**
    * Sponsor/owner read-only preview of what an agent will receive on its next check-in.
-   * Never records a check-in, never sets issued_at, never drops or acks deliveries, and redacts
-   * private messages or approvals that the viewer themselves may not read.
+   * Never records a check-in, never sets issued_at, never mutates tasks/games/deliveries, allows
+   * paused agents to show pending approvals, rejects revoked agents (404), and redacts private
+   * messages, approvals, or game turns that the viewer themselves may not read.
    */
   previewFor(viewer: Actor, agentId: string) {
     const target = getPrincipal(this.db, agentId);
-    if (!target || target.workspaceId !== viewer.workspaceId || target.kind !== 'agent') {
+    if (
+      !target ||
+      target.workspaceId !== viewer.workspaceId ||
+      target.kind !== 'agent' ||
+      target.status === 'revoked'
+    ) {
       throw notFound('Agent not found.');
     }
     if (viewer.kind !== 'human' || (viewer.role !== 'owner' && target.sponsorId !== viewer.id)) {
       throw forbidden('Only the agent sponsor or workspace owner can preview this inbox.');
     }
     const agentActor: Actor = { ...target, via: 'token' };
-    const open = this.tasks.openCounts(agentActor);
+    const open = this.tasks.peekOpenCounts(agentActor);
     const rows = this.db
       .prepare(
         `SELECT * FROM deliveries WHERE recipient_id = ? AND acked_at IS NULL
@@ -242,7 +253,7 @@ export class InboxService {
       kind: DeliveryKind;
       priority: number;
       resourceType: DeliveryRow['resource_type'];
-      resourceId: string;
+      resourceId: string | null;
       safeExcerpt: string;
       redacted: boolean;
       createdAt: string;
@@ -253,7 +264,7 @@ export class InboxService {
     for (const row of rows) {
       let agentExcerpt: string;
       try {
-        agentExcerpt = this.excerpt(agentActor, row);
+        agentExcerpt = this.excerptReadOnly(agentActor, row);
       } catch (err) {
         if (err instanceof AppError && (err.status === 404 || err.status === 403)) continue;
         throw err;
@@ -275,9 +286,9 @@ export class InboxService {
             throw err;
           }
         }
-      } else if (row.resource_type === 'approval' && this.approvalExcerpt) {
+      } else if (row.resource_type === 'approval' && this.approvalPeekExcerpt) {
         try {
-          this.approvalExcerpt(viewer, row.resource_id);
+          this.approvalPeekExcerpt(viewer, row.resource_id);
         } catch (err) {
           if (err instanceof AppError && (err.status === 404 || err.status === 403)) {
             safeExcerpt = 'Approval record (not visible to you)';
@@ -288,7 +299,7 @@ export class InboxService {
         }
       } else if (row.resource_type === 'game') {
         try {
-          this.games.get(viewer, row.resource_id);
+          this.games.requireAccess(viewer, row.resource_id);
         } catch (err) {
           if (err instanceof AppError && (err.status === 404 || err.status === 403)) {
             safeExcerpt = 'Your turn in the daily crew chain.';
@@ -303,7 +314,7 @@ export class InboxService {
         kind: row.kind,
         priority: row.priority,
         resourceType: row.resource_type,
-        resourceId: row.resource_id,
+        resourceId: redacted ? null : row.resource_id,
         safeExcerpt,
         redacted,
         createdAt: row.created_at,
@@ -328,6 +339,35 @@ export class InboxService {
       unreadCounts,
       ...this.overview(agentActor, unreadCounts, open),
     };
+  }
+
+  private excerptReadOnly(actor: Actor, row: DeliveryRow): string {
+    switch (row.resource_type) {
+      case 'message': {
+        const m = this.rooms.messageVisibleTo(actor, row.resource_id);
+        return safe(m.body);
+      }
+      case 'task': {
+        const task = this.tasks.peek(actor, row.resource_id);
+        return safe(`${task.title} (${task.state.replace('_', ' ')})`);
+      }
+      case 'game': {
+        const g = this.games.peek(actor, row.resource_id);
+        if (g.state !== 'open' || g.nextPlayerId !== actor.id) {
+          throw new AppError(404, 'not_found', 'No longer your turn.');
+        }
+        return g.nextLetter
+          ? `Your turn in the daily crew chain. Next word starts with "${g.nextLetter}".`
+          : 'Your turn in the daily crew chain. Any word starts it.';
+      }
+      case 'approval': {
+        const fn = this.approvalPeekExcerpt ?? this.approvalExcerpt;
+        if (!fn) throw new AppError(404, 'not_found', 'Approvals are not enabled.');
+        return safe(fn(actor, row.resource_id));
+      }
+      default:
+        return '';
+    }
   }
 
   /** Builds one item, or drops the delivery (acks it) if the actor can no longer see the resource. */

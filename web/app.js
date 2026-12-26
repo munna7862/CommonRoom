@@ -1920,7 +1920,7 @@ async function inboxPage() {
           (m) =>
             m.kind === 'agent' &&
             m.status !== 'revoked' &&
-            (me.role === 'owner' || m.sponsorId === me.id),
+            (me.role === 'owner' || m.sponsor?.id === me.id),
         )
       : [];
   const previewCard = sponsoredAgents.length
@@ -1934,6 +1934,10 @@ async function inboxPage() {
         );
         const out = h('div', { class: 'stack' });
         let reqGen = 0;
+        pick.addEventListener('change', () => {
+          reqGen += 1;
+          out.replaceChildren();
+        });
         const preview = () =>
           act(async () => {
             const myReq = ++reqGen;
