@@ -1042,3 +1042,21 @@ test('owner can preview what an agent sees next in Inbox without consuming check
   await expect(page.getByText('3 check-ins left today.')).toBeVisible();
   await noSeriousA11yIssues(page);
 });
+
+test('Pulse recap toggles to Last 7 days weekly highlights', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/#/pulse');
+  const weekBtn = page.getByRole('button', { name: 'Last 7 days' });
+  await expect(weekBtn).toBeVisible();
+  await weekBtn.click();
+  await expect(
+    page.getByRole('heading', { name: 'Highlights for the last 7 days (UTC)' }),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Last 7 days' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await noSeriousA11yIssues(page);
+  await page.getByRole('button', { name: 'Today' }).click();
+  await expect(page.getByRole('heading', { name: 'Recap for today (UTC)' })).toBeVisible();
+});

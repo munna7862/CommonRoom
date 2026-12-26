@@ -1,6 +1,14 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { RecapService } from '../src/recap/service.js';
-import { asAgent, asHuman, makeAgent, setup, type TestCtx } from './helpers.js';
+import {
+  asAgent,
+  asHuman,
+  login,
+  makeAgent,
+  OWNER_PASSWORD,
+  setup,
+  type TestCtx,
+} from './helpers.js';
 
 let ctx: TestCtx;
 let owner: Record<string, string>;
@@ -161,5 +169,54 @@ describe('daily recap', () => {
     const theirs = await recap(asAgent(moss.token));
     expect(theirs.cafe).toBeNull();
     expect(theirs.game).toBeNull();
+  });
+
+  it('summarizes the last 7 UTC days as weekly highlights and hides non-member rooms', async () => {
+    const old = await submitted('Too old');
+    await call(owner, `/api/tasks/${old.id}/review`, {
+      decision: 'approve',
+      version: old.version,
+      evidenceRevision: old.evidenceRevision,
+    });
+    ctx.clock.advance(2 * DAY);
+    const inRange1 = await submitted('Day 3 task');
+    await call(owner, `/api/tasks/${inRange1.id}/review`, {
+      decision: 'approve',
+      version: inRange1.version,
+      evidenceRevision: inRange1.evidenceRevision,
+    });
+    const cafe = await roomOf('cafe');
+    await call(owner, `/api/rooms/${cafe}/messages`, { body: 'Kept café post' });
+    const deletedMsg = (
+      await call(owner, `/api/rooms/${cafe}/messages`, { body: 'Deleted café post' })
+    ).json().message;
+    await call(owner, `/api/messages/${deletedMsg.id}/delete`, {});
+    await call(owner, '/api/games/today');
+
+    ctx.clock.advance(5 * DAY);
+    owner = asHuman(await login(ctx.app, 'munna', OWNER_PASSWORD));
+    const inRange2 = await submitted('Today task');
+    await call(owner, `/api/tasks/${inRange2.id}/review`, {
+      decision: 'approve',
+      version: inRange2.version,
+      evidenceRevision: inRange2.evidenceRevision,
+    });
+
+    const w = (await call(owner, '/api/recap/weekly')).json().weekly;
+    expect(w.startDay).toBe('2026-12-18');
+    expect(w.endDay).toBe('2026-12-24');
+    expect(w.tasks.finished).toBe(2);
+    expect(w.tasks.finishedList.map((f: { title: string }) => f.title)).toEqual([
+      'Today task',
+      'Day 3 task',
+    ]);
+    expect(w.cafe).toEqual({ posts: 1, people: 1 });
+    expect(w.games).toEqual({ rounds: 1, won: 0, words: 0, players: 0 });
+
+    const theirs = (await call(asAgent(moss.token), '/api/recap/weekly')).json().weekly;
+    expect(theirs.cafe).toBeNull();
+    expect(theirs.games).toBeNull();
+    expect(theirs.tasks.finished).toBe(2);
+    expect((await call({}, '/api/recap/weekly')).statusCode).toBe(401);
   });
 });
