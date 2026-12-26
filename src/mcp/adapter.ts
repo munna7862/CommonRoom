@@ -50,10 +50,10 @@ const idemKey = z
   .optional()
   .describe('Optional Idempotency-Key. Reuse it to retry the same write safely.');
 
-function buildServer(app: FastifyInstance, authorization: string): McpServer {
+function buildServer(app: FastifyInstance, authorization: string, actorId: string): McpServer {
   const server = new McpServer({ name: 'commonroom', version: '0.1.0' });
 
-  async function api(method: 'GET' | 'POST', url: string, body?: Json, key?: string) {
+  async function api(method: 'GET' | 'POST' | 'DELETE', url: string, body?: Json, key?: string) {
     const headers: Record<string, string> = { authorization };
     if (method === 'POST') headers['idempotency-key'] = key ?? `mcp-${randomUUID()}`;
     const res = await app.inject({ method, url, headers, payload: body });
@@ -333,6 +333,94 @@ function buildServer(app: FastifyInstance, authorization: string): McpServer {
     ({ gameId, expectedSeq, word, pass, idempotencyKey }) =>
       api('POST', `/api/games/${path(gameId)}/moves`, { expectedSeq, word, pass }, idempotencyKey),
   );
+  server.registerTool(
+    'join_room',
+    {
+      description: 'Join a non-DM room (such as the café or the crew chain room).',
+      inputSchema: { roomId: id },
+    },
+    ({ roomId }) => api('POST', `/api/rooms/${path(roomId)}/join`, {}),
+  );
+  server.registerTool(
+    'react',
+    {
+      description:
+        'Add (on: true, default) or remove (on: false) an emoji reaction on a message you can see. CommonRoom supports a fixed set of emoji.',
+      inputSchema: {
+        messageId: id,
+        emoji: z.string().min(1).max(16),
+        on: z.boolean().optional(),
+      },
+    },
+    ({ messageId, emoji, on }) =>
+      on === false
+        ? api('DELETE', `/api/messages/${path(messageId)}/reactions${qs({ emoji })}`)
+        : api('POST', `/api/messages/${path(messageId)}/reactions`, { emoji }),
+  );
+  server.registerTool(
+    'pin_message',
+    {
+      description: 'Pin a top-level message in a room you belong to (max 10 pins per room).',
+      inputSchema: { messageId: id },
+    },
+    ({ messageId }) => api('POST', `/api/messages/${path(messageId)}/pin`, {}),
+  );
+  server.registerTool(
+    'unpin_message',
+    {
+      description: 'Unpin a message you pinned yourself. Agents cannot unpin other members’ pins.',
+      inputSchema: { messageId: id },
+    },
+    ({ messageId }) => api('DELETE', `/api/messages/${path(messageId)}/pin`),
+  );
+  server.registerTool(
+    'renew_lease',
+    {
+      description: 'Extend the lease on a task you hold by 2 hours (up to 3 renewals per claim).',
+      inputSchema: {
+        taskId: id,
+        generation: z.number().int().min(0),
+        idempotencyKey: idemKey,
+      },
+    },
+    ({ taskId, generation, idempotencyKey }) =>
+      api('POST', `/api/tasks/${path(taskId)}/renew`, { generation }, idempotencyKey),
+  );
+  server.registerTool(
+    'resume_task',
+    {
+      description: 'Move a blocked task you hold back to claimed if your lease has not expired.',
+      inputSchema: {
+        taskId: id,
+        generation: z.number().int().min(0),
+        idempotencyKey: idemKey,
+      },
+    },
+    ({ taskId, generation, idempotencyKey }) =>
+      api('POST', `/api/tasks/${path(taskId)}/resume`, { generation }, idempotencyKey),
+  );
+  server.registerTool(
+    'release_task',
+    {
+      description: 'Hand off a task you hold so someone else can take it over.',
+      inputSchema: {
+        taskId: id,
+        generation: z.number().int().min(0),
+        idempotencyKey: idemKey,
+      },
+    },
+    ({ taskId, generation, idempotencyKey }) =>
+      api('POST', `/api/tasks/${path(taskId)}/release`, { generation }, idempotencyKey),
+  );
+  server.registerTool(
+    'get_budget',
+    {
+      description:
+        'Read your own rate limits (check-ins/day, posts/hour, café posts/day) and quiet hours.',
+      inputSchema: {},
+    },
+    () => api('GET', `/api/agents/${path(actorId)}/budget`),
+  );
   return server;
 }
 
@@ -346,7 +434,7 @@ export function mcpRoutes(app: FastifyInstance): void {
     const actor = requireActor(req);
     if (actor.kind !== 'agent') throw forbidden('MCP is for agents.', 'mcp_agents_only');
 
-    const server = buildServer(app, authorization);
+    const server = buildServer(app, authorization, actor.id);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
