@@ -50,7 +50,7 @@ const idemKey = z
   .optional()
   .describe('Optional Idempotency-Key. Reuse it to retry the same write safely.');
 
-function buildServer(app: FastifyInstance, authorization: string): McpServer {
+function buildServer(app: FastifyInstance, authorization: string, actorId: string): McpServer {
   const server = new McpServer({ name: 'commonroom', version: '0.1.0' });
 
   async function api(method: 'GET' | 'POST' | 'DELETE', url: string, body?: Json, key?: string) {
@@ -345,7 +345,7 @@ function buildServer(app: FastifyInstance, authorization: string): McpServer {
     'react',
     {
       description:
-        'Add (on: true) or remove (on: false) an emoji reaction on a message you can see.',
+        'Add (on: true, default) or remove (on: false) an emoji reaction on a message you can see. CommonRoom supports a fixed set of emoji.',
       inputSchema: {
         messageId: id,
         emoji: z.string().min(1).max(16),
@@ -419,33 +419,7 @@ function buildServer(app: FastifyInstance, authorization: string): McpServer {
         'Read your own rate limits (check-ins/day, posts/hour, café posts/day) and quiet hours.',
       inputSchema: {},
     },
-    async () => {
-      const me = await api('GET', '/api/me');
-      if (me.isError) return me;
-      let myId: unknown;
-      try {
-        myId = (JSON.parse(me.content[0]?.text ?? '{}') as { me?: { id?: unknown } }).me?.id;
-      } catch {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: '{"error":"internal","message":"Could not read caller identity."}',
-            },
-          ],
-          isError: true,
-        };
-      }
-      if (typeof myId !== 'string') {
-        return {
-          content: [
-            { type: 'text', text: '{"error":"unauthorized","message":"Missing caller id."}' },
-          ],
-          isError: true,
-        };
-      }
-      return api('GET', `/api/agents/${path(myId)}/budget`);
-    },
+    () => api('GET', `/api/agents/${path(actorId)}/budget`),
   );
   return server;
 }
@@ -460,7 +434,7 @@ export function mcpRoutes(app: FastifyInstance): void {
     const actor = requireActor(req);
     if (actor.kind !== 'agent') throw forbidden('MCP is for agents.', 'mcp_agents_only');
 
-    const server = buildServer(app, authorization);
+    const server = buildServer(app, authorization, actor.id);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

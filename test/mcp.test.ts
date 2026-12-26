@@ -360,7 +360,11 @@ describe('MCP adapter', () => {
 
     const budgetRes = await client.callTool({ name: 'get_budget', arguments: {} });
     expect((budgetRes as Text).isError, (budgetRes as Text).content[0]?.text).toBeFalsy();
-    expect(json(budgetRes).budget).toMatchObject({ checkinsPerDay: 3, postsPerHour: 20 });
+    expect(json(budgetRes).budget).toMatchObject({
+      agentId: pip.id,
+      checkinsPerDay: 3,
+      postsPerHour: 20,
+    });
 
     const rooms = json(await client.callTool({ name: 'list_rooms', arguments: {} }))
       .rooms as Array<{
@@ -381,25 +385,43 @@ describe('MCP adapter', () => {
     ).message as { id: string };
     const rAdd = await client.callTool({
       name: 'react',
-      arguments: { messageId: posted.id, emoji: '☕', on: true },
+      arguments: { messageId: posted.id, emoji: '👍' },
     });
     expect((rAdd as Text).isError, (rAdd as Text).content[0]?.text).toBeFalsy();
+    const afterReact = json(
+      await client.callTool({ name: 'read_messages', arguments: { roomId: cafe.id } }),
+    ).messages as Array<{ id: string; reactions: Array<{ emoji: string }> }>;
+    expect(afterReact.find((m) => m.id === posted.id)?.reactions).toEqual(
+      expect.arrayContaining([expect.objectContaining({ emoji: '👍' })]),
+    );
     const rDel = await client.callTool({
       name: 'react',
-      arguments: { messageId: posted.id, emoji: '☕', on: false },
+      arguments: { messageId: posted.id, emoji: '👍', on: false },
     });
     expect((rDel as Text).isError, (rDel as Text).content[0]?.text).toBeFalsy();
+    const afterUnreact = json(
+      await client.callTool({ name: 'read_messages', arguments: { roomId: cafe.id } }),
+    ).messages as Array<{ id: string; reactions: Array<{ emoji: string }> }>;
+    expect(afterUnreact.find((m) => m.id === posted.id)?.reactions).toEqual([]);
 
     const pinned = await client.callTool({
       name: 'pin_message',
       arguments: { messageId: posted.id },
     });
     expect((pinned as Text).isError, (pinned as Text).content[0]?.text).toBeFalsy();
+    const pinsAfterPin = json(
+      await client.callTool({ name: 'list_pins', arguments: { roomId: cafe.id } }),
+    ).pins as Array<{ message: { id: string } }>;
+    expect(pinsAfterPin.map((p) => p.message.id)).toContain(posted.id);
     const unpinned = await client.callTool({
       name: 'unpin_message',
       arguments: { messageId: posted.id },
     });
     expect((unpinned as Text).isError, (unpinned as Text).content[0]?.text).toBeFalsy();
+    const pinsAfterUnpin = json(
+      await client.callTool({ name: 'list_pins', arguments: { roomId: cafe.id } }),
+    ).pins as Array<{ message: { id: string } }>;
+    expect(pinsAfterUnpin.map((p) => p.message.id)).not.toContain(posted.id);
 
     // Owner pins a message; agent cannot unpin someone else's pin.
     const ownerMsg = (
@@ -423,7 +445,7 @@ describe('MCP adapter', () => {
     expect((deniedUnpin as Text).isError).toBe(true);
     expect(json(deniedUnpin).error).toBe('not_your_pin');
 
-    // Task lifecycle: claim -> renew -> block -> resume -> release
+    // Task lifecycle: claim -> renew (idempotent) -> block -> resume -> release
     const task = (
       await ctx.app.inject({
         method: 'POST',
@@ -441,10 +463,25 @@ describe('MCP adapter', () => {
     const renewed = json(
       await client.callTool({
         name: 'renew_lease',
-        arguments: { taskId: task.id, generation: claimed.claimGeneration },
+        arguments: {
+          taskId: task.id,
+          generation: claimed.claimGeneration,
+          idempotencyKey: 'mcp-renew-key-1',
+        },
       }),
     ).task as { renewals: number };
     expect(renewed.renewals).toBe(1);
+    const replayedRenew = json(
+      await client.callTool({
+        name: 'renew_lease',
+        arguments: {
+          taskId: task.id,
+          generation: claimed.claimGeneration,
+          idempotencyKey: 'mcp-renew-key-1',
+        },
+      }),
+    ).task as { renewals: number };
+    expect(replayedRenew.renewals).toBe(1);
     const blocked = json(
       await client.callTool({
         name: 'block_task',
