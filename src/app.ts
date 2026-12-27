@@ -20,6 +20,7 @@ import { memberEraseRoutes } from './members/routes.js';
 import { muteRoutes } from './mutes/routes.js';
 import { MuteService } from './mutes/service.js';
 import { RecapService, recapRoutes } from './recap/service.js';
+import { retentionRoutes } from './retention.js';
 import { roomRoutes } from './rooms/routes.js';
 import { RoomService } from './rooms/service.js';
 import { StatusService, statusRoutes } from './status/service.js';
@@ -122,6 +123,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   statusRoutes(app, new StatusService(deps.db, now));
   memberEraseRoutes(app, deps.db, now);
   auditRoutes(app, deps.db);
+  retentionRoutes(app, deps.db, now);
   if (deps.mcp) mcpRoutes(app);
   webRoutes(app);
 

@@ -274,4 +274,16 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE messages ADD COLUMN edited_at TEXT;
   ALTER TABLE messages ADD COLUMN deleted_at TEXT;
   `,
+  // 12: owner-configurable retention windows (days) per workspace.
+  `
+  CREATE TABLE retention_settings (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id),
+    receipt_days INTEGER NOT NULL DEFAULT 7,
+    delivery_days INTEGER NOT NULL DEFAULT 7,
+    checkin_days INTEGER NOT NULL DEFAULT 2,
+    audit_days INTEGER NOT NULL DEFAULT 90,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX audit_events_workspace_created ON audit_events(workspace_id, created_at);
+  `,
 ];

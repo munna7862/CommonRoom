@@ -7,11 +7,12 @@ import { MIGRATIONS } from '../db/schema.js';
 import { badRequest, conflict } from '../domain/errors.js';
 import { newId } from '../domain/ids.js';
 import { displayName, handle } from '../domain/validate.js';
+import { RETENTION_BOUNDS } from '../retention.js';
 import { MAX_PINS } from '../rooms/service.js';
 import { CHECK_MAX, MAX_CHECKS } from '../tasks/service.js';
 
 const FORMAT = 'commonroom-backup-v1';
-const BACKUP_SCHEMA_VERSION = 11;
+const BACKUP_SCHEMA_VERSION = 12;
 // Explicit table allowlist. Never select passwords, session/token/code hashes or receipt bodies.
 const TABLES = [
   'workspaces',
@@ -31,6 +32,7 @@ const TABLES = [
   'games',
   'game_turns',
   'audit_events',
+  'retention_settings',
 ] as const;
 const EPHEMERAL = [
   'agent_credentials',
@@ -140,6 +142,14 @@ const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
   games: ['id', 'room_id', 'day', 'theme', 'target_length', 'state', 'version', 'created_at'],
   game_turns: ['id', 'game_id', 'principal_id', 'kind', 'word', 'seq', 'created_at'],
   audit_events: ['id', 'workspace_id', 'actor_id', 'action', 'target', 'created_at'],
+  retention_settings: [
+    'workspace_id',
+    'receipt_days',
+    'delivery_days',
+    'checkin_days',
+    'audit_days',
+    'updated_at',
+  ],
 };
 type Value = string | number | null;
 type Row = Record<string, Value>;
@@ -236,9 +246,29 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
   const tables = value.tables as Record<Table, Row[]>;
   if (tables.workspaces.length !== 1) invalid('exactly one workspace is required');
   const workspaceId = tables.workspaces[0]?.id;
-  for (const table of ['principals', 'rooms', 'tasks', 'approvals', 'audit_events'] as const) {
+  for (const table of [
+    'principals',
+    'rooms',
+    'tasks',
+    'approvals',
+    'audit_events',
+    'retention_settings',
+  ] as const) {
     if (tables[table].some((row) => row.workspace_id !== workspaceId))
       invalid('cross-workspace records');
+  }
+  if (tables.retention_settings.length > 1)
+    invalid('at most one retention settings row is allowed');
+  for (const rs of tables.retention_settings) {
+    for (const [value, bounds] of [
+      [rs.receipt_days, RETENTION_BOUNDS.receiptDays],
+      [rs.delivery_days, RETENTION_BOUNDS.deliveryDays],
+      [rs.checkin_days, RETENTION_BOUNDS.checkinDays],
+      [rs.audit_days, RETENTION_BOUNDS.auditDays],
+    ] as const) {
+      if (typeof value !== 'number' || value < bounds.min || value > bounds.max)
+        invalid('retention settings outside allowed bounds');
+    }
   }
   const owners = tables.principals.filter((row) => row.role === 'owner');
   if (owners.length !== 1 || owners[0]?.kind !== 'human' || owners[0]?.status !== 'active')
@@ -346,14 +376,15 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
  * Older files lack what was added since: schema 4 has no tasks.peer_id (no second opinion), schemas
  * 4 and 5 have no tasks.due_on (no due day), schemas before 8 have no pins and schemas before 9
  * no task checklists (nor task_events.check_id); schemas before 10 have no read markers;
- * schemas before 11 have no message edit or delete times. Schema 7 only added
- * the status table, which backups never carry. Fill these in as null or empty so an older backup
- * still restores; anything else about the file is checked as usual.
+ * schemas before 11 have no message edit or delete times; schemas before 12 have no
+ * retention_settings. Schema 7 only added the status table, which backups never carry.
+ * Fill these in as null or empty so an older backup still restores; anything else about the file
+ * is checked as usual.
  */
 function upgradeBackup(value: unknown): unknown {
   if (!plainObject(value) || !plainObject(value.tables)) return value;
   const from = value.schemaVersion;
-  if (typeof from !== 'number' || !Number.isInteger(from) || from < 4 || from > 10) return value;
+  if (typeof from !== 'number' || !Number.isInteger(from) || from < 4 || from > 11) return value;
   const tables: Record<string, unknown> = { ...value.tables };
   if (from === 4 || from === 5) {
     const tasks = tables.tasks;
@@ -371,6 +402,7 @@ function upgradeBackup(value: unknown): unknown {
   if (!Object.hasOwn(tables, 'task_checks')) tables.task_checks = [];
   // No read markers yet: everyone sees the room's messages as unread once after the restore.
   if (!Object.hasOwn(tables, 'room_reads')) tables.room_reads = [];
+  if (!Object.hasOwn(tables, 'retention_settings')) tables.retention_settings = [];
   const messages = tables.messages;
   if (!Array.isArray(messages)) return value;
   tables.messages = messages.map((row) =>
