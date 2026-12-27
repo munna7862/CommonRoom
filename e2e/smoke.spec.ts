@@ -1067,3 +1067,21 @@ test('Pulse recap toggles to Last 7 days weekly highlights', async ({ page }) =>
   );
   await expect(page.getByRole('button', { name: 'Today' })).toBeFocused();
 });
+
+test('owner can configure and persist retention settings on the Audit log page', async ({
+  page,
+}) => {
+  await signIn(page);
+  await page.goto('/#/audit');
+  await page.locator('summary', { hasText: 'Retention settings' }).click();
+  const auditDays = page.getByLabel(/Audit log events/);
+  await auditDays.fill('120');
+  await noSeriousA11yIssues(page);
+  await page.getByRole('button', { name: 'Save retention' }).click();
+  await expect(page.locator('#status')).toHaveText('Saved retention settings.');
+
+  await page.reload();
+  await page.locator('summary', { hasText: 'Retention settings' }).click();
+  await expect(page.getByLabel(/Audit log events/)).toHaveValue('120');
+  await noSeriousA11yIssues(page);
+});

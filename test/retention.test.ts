@@ -79,6 +79,7 @@ describe('retention', () => {
       sessions: 0,
       pairingCodes: 0,
       statuses: 0,
+      auditEvents: 0,
     });
   });
 
@@ -91,5 +92,97 @@ describe('retention', () => {
     expect(count('pairing_codes')).toBe(0);
     const me = await ctx.app.inject({ method: 'GET', url: '/api/me', headers: owner });
     expect(me.statusCode).toBe(401);
+  });
+
+  it('lets the owner configure retention windows within bounds and applies them per workspace', async () => {
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/retention' })).statusCode).toBe(401);
+    expect(
+      (
+        await ctx.app.inject({
+          method: 'GET',
+          url: '/api/retention',
+          headers: asAgent(kira.token),
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    const defaults = (
+      await ctx.app.inject({ method: 'GET', url: '/api/retention', headers: owner })
+    ).json();
+    expect(defaults.retention).toMatchObject({
+      receiptDays: 7,
+      deliveryDays: 7,
+      checkinDays: 2,
+      auditDays: 90,
+      updatedAt: null,
+    });
+
+    // Rejects out-of-bounds or non-integer values.
+    expect((await post(owner, '/api/retention', { receiptDays: 3 })).statusCode).toBe(400);
+    expect((await post(owner, '/api/retention', { auditDays: 1.5 })).statusCode).toBe(400);
+    expect((await post(owner, '/api/retention', { deliveryDays: 400 })).statusCode).toBe(400);
+
+    const saved = await post(owner, '/api/retention', { deliveryDays: 2, auditDays: 10 });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().retention).toMatchObject({
+      receiptDays: 7,
+      deliveryDays: 2,
+      checkinDays: 2,
+      auditDays: 10,
+    });
+    expect(saved.json().retention.updatedAt).toBeTruthy();
+
+    // Update is recorded in the audit log.
+    const auditRow = ctx.db
+      .prepare("SELECT COUNT(*) AS c FROM audit_events WHERE action = 'retention.update'")
+      .get() as { c: number };
+    expect(auditRow.c).toBe(1);
+
+    // Custom auditDays (10) prunes 11-day-old audit events while keeping recent ones.
+    const oldTs = new Date(ctx.clock.now().getTime() - 11 * DAY).toISOString();
+    ctx.db
+      .prepare(
+        "INSERT INTO audit_events (id, workspace_id, actor_id, action, target, created_at) VALUES ('01JOLDAUDIT000000000000001', ?, NULL, 'old.test', NULL, ?)",
+      )
+      .run(ctx.workspaceId, oldTs);
+    const pruned = runRetention(ctx.db, ctx.clock.now());
+    expect(pruned.auditEvents).toBe(1);
+    const stillThere = ctx.db
+      .prepare("SELECT COUNT(*) AS c FROM audit_events WHERE action = 'retention.update'")
+      .get() as { c: number };
+    expect(stillThere.c).toBe(1);
+  });
+
+  it('round-trips retention settings through backup/restore and upgrades schema-11 backups', async () => {
+    const { exportWorkspace, restoreWorkspace } = await import('../src/backup/service.js');
+    const { openDb } = await import('../src/db/index.js');
+    await post(owner, '/api/retention', { deliveryDays: 14, auditDays: 180 });
+    const snap = exportWorkspace(ctx.db);
+    expect(snap.schemaVersion).toBe(12);
+    expect(snap.tables.retention_settings).toHaveLength(1);
+
+    const dst = openDb(':memory:');
+    restoreWorkspace(dst, snap, 'fresh-owner-password-123');
+    const restored = dst
+      .prepare('SELECT delivery_days, audit_days FROM retention_settings WHERE workspace_id = ?')
+      .get(ctx.workspaceId) as { delivery_days: number; audit_days: number };
+    expect(restored).toEqual({ delivery_days: 14, audit_days: 180 });
+    dst.close();
+
+    // Schema-11 backup without retention_settings restores cleanly with defaults.
+    const older = structuredClone(snap) as {
+      format: string;
+      schemaVersion: number;
+      tables: Record<string, unknown>;
+    };
+    older.schemaVersion = 11;
+    delete older.tables.retention_settings;
+    const dstOld = openDb(':memory:');
+    restoreWorkspace(dstOld, older, 'fresh-owner-password-123');
+    const oldCount = dstOld.prepare('SELECT COUNT(*) AS c FROM retention_settings').get() as {
+      c: number;
+    };
+    expect(oldCount.c).toBe(0);
+    dstOld.close();
   });
 });

@@ -2485,6 +2485,7 @@ async function auditPage() {
     h('label', { for: 'audit-actor' }, 'Actor'),
     actorPick,
   );
+  const retentionSlot = h('div', {});
   setPage(
     gen,
     'Audit log',
@@ -2494,11 +2495,72 @@ async function auditPage() {
       { class: 'muted' },
       'Read-only record of workspace actions. Message bodies, tokens, and passwords are never logged here.',
     ),
+    retentionSlot,
     filters,
     list,
     more,
   );
-  await load();
+  const loadRetention = async () => {
+    const { retention, bounds } = await api('/api/retention');
+    if (gen !== navGen) return;
+    const field = (key, label) => {
+      const id = `ret-${key}`;
+      const b = bounds[key];
+      const input = h('input', {
+        id,
+        type: 'number',
+        min: b.min,
+        max: b.max,
+        step: 1,
+        required: true,
+        value: retention[key],
+      });
+      return {
+        key,
+        input,
+        nodes: [h('label', { for: id }, `${label} (${b.min}–${b.max} days)`), input],
+      };
+    };
+    const fields = [
+      field('receiptDays', 'Idempotency receipts'),
+      field('deliveryDays', 'Acked inbox items'),
+      field('checkinDays', 'Check-in records'),
+      field('auditDays', 'Audit log events'),
+    ];
+    const form = h(
+      'form',
+      {
+        class: 'stack',
+        'aria-label': 'Retention settings',
+        onsubmit: (e) => {
+          e.preventDefault();
+          act(async () => {
+            const body = {};
+            for (const f of fields) body[f.key] = Number(f.input.value);
+            await api('/api/retention', { method: 'POST', body });
+            if (gen !== navGen) return;
+            say('Saved retention settings.');
+            await load();
+          });
+        },
+      },
+      h(
+        'p',
+        { class: 'muted' },
+        'Pruned at startup and hourly. Messages, tasks, approvals, and games are never pruned.',
+      ),
+      ...fields.flatMap((f) => f.nodes),
+      h(
+        'div',
+        { class: 'actions' },
+        h('button', { class: 'primary', type: 'submit' }, 'Save retention'),
+      ),
+    );
+    retentionSlot.replaceChildren(
+      h('details', { class: 'card' }, h('summary', {}, 'Retention settings'), form),
+    );
+  };
+  await Promise.all([load(), loadRetention()]);
 }
 
 // ---------- routing ----------
