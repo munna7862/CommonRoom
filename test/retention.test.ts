@@ -117,17 +117,50 @@ describe('retention', () => {
       updatedAt: null,
     });
 
-    // Rejects out-of-bounds or non-integer values.
+    // Rejects unauthenticated and non-owner POSTs.
+    expect((await post({}, '/api/retention', { auditDays: 30 })).statusCode).toBe(401);
+    expect((await post(asAgent(kira.token), '/api/retention', { auditDays: 30 })).statusCode).toBe(
+      403,
+    );
+
+    // Rejects empty, unknown-key, non-object, out-of-bounds, or non-integer values.
+    expect((await post(owner, '/api/retention', {})).statusCode).toBe(400);
+    expect((await post(owner, '/api/retention', { audit_days: 30 })).statusCode).toBe(400);
+    expect(
+      (
+        await ctx.app.inject({
+          method: 'POST',
+          url: '/api/retention',
+          headers: { ...owner, 'content-type': 'application/json' },
+          payload: 'null',
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await ctx.app.inject({
+          method: 'POST',
+          url: '/api/retention',
+          headers: owner,
+          payload: [],
+        })
+      ).statusCode,
+    ).toBe(400);
     expect((await post(owner, '/api/retention', { receiptDays: 3 })).statusCode).toBe(400);
     expect((await post(owner, '/api/retention', { auditDays: 1.5 })).statusCode).toBe(400);
     expect((await post(owner, '/api/retention', { deliveryDays: 400 })).statusCode).toBe(400);
 
-    const saved = await post(owner, '/api/retention', { deliveryDays: 2, auditDays: 10 });
+    const saved = await post(owner, '/api/retention', {
+      receiptDays: 10,
+      deliveryDays: 2,
+      checkinDays: 3,
+      auditDays: 10,
+    });
     expect(saved.statusCode).toBe(200);
     expect(saved.json().retention).toMatchObject({
-      receiptDays: 7,
+      receiptDays: 10,
       deliveryDays: 2,
-      checkinDays: 2,
+      checkinDays: 3,
       auditDays: 10,
     });
     expect(saved.json().retention.updatedAt).toBeTruthy();
@@ -138,22 +171,59 @@ describe('retention', () => {
       .get() as { c: number };
     expect(auditRow.c).toBe(1);
 
-    // Custom auditDays (10) prunes 11-day-old audit events while keeping recent ones.
+    // Insert a second test workspace with default (longer) audit retention (90d).
+    const otherWsId = '01JTESTWSRETENTION00000002';
+    ctx.db
+      .prepare('INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, ?)')
+      .run(otherWsId, 'Other ws', ctx.clock.now().toISOString());
     const oldTs = new Date(ctx.clock.now().getTime() - 11 * DAY).toISOString();
     ctx.db
       .prepare(
         "INSERT INTO audit_events (id, workspace_id, actor_id, action, target, created_at) VALUES ('01JOLDAUDIT000000000000001', ?, NULL, 'old.test', NULL, ?)",
       )
       .run(ctx.workspaceId, oldTs);
+    ctx.db
+      .prepare(
+        "INSERT INTO audit_events (id, workspace_id, actor_id, action, target, created_at) VALUES ('01JOLDAUDIT000000000000002', ?, NULL, 'old.other', NULL, ?)",
+      )
+      .run(otherWsId, oldTs);
+    // Old acked delivery (3d > 2d), kept receipt (8d < 10d), kept checkin (2.5d < 3d).
+    const rooms = (
+      await ctx.app.inject({ method: 'GET', url: '/api/rooms', headers: owner })
+    ).json().rooms as { id: string; kind: string }[];
+    const work = rooms.find((r) => r.kind === 'work')?.id as string;
+    const msgId = (await post(owner, `/api/rooms/${work}/messages`, { body: 'x' })).json().message
+      .id as string;
+    ctx.db
+      .prepare(
+        "INSERT INTO deliveries (id, recipient_id, kind, priority, resource_type, resource_id, created_at, acked_at) VALUES ('01JOLDDELIV000000000000001', ?, 'mention', 4, 'message', ?, ?, ?)",
+      )
+      .run(kira.id, msgId, oldTs, new Date(ctx.clock.now().getTime() - 3 * DAY).toISOString());
+    ctx.db
+      .prepare(
+        "INSERT INTO idempotency_receipts (actor_id, operation, key, payload_hash, status_code, response_json, created_at) VALUES (?, 'op', 'kept-8d', 'h', 200, '{}', ?)",
+      )
+      .run(kira.id, new Date(ctx.clock.now().getTime() - 8 * DAY).toISOString());
+    ctx.db
+      .prepare('INSERT INTO checkins (principal_id, at) VALUES (?, ?)')
+      .run(kira.id, new Date(ctx.clock.now().getTime() - 2.5 * DAY).toISOString());
+
     const pruned = runRetention(ctx.db, ctx.clock.now());
     expect(pruned.auditEvents).toBe(1);
+    expect(pruned.deliveries).toBe(1);
+    expect(pruned.receipts).toBe(0);
+    expect(pruned.checkins).toBe(0);
+    const otherAudit = ctx.db
+      .prepare('SELECT COUNT(*) AS c FROM audit_events WHERE workspace_id = ?')
+      .get(otherWsId) as { c: number };
+    expect(otherAudit.c).toBe(1);
     const stillThere = ctx.db
       .prepare("SELECT COUNT(*) AS c FROM audit_events WHERE action = 'retention.update'")
       .get() as { c: number };
     expect(stillThere.c).toBe(1);
   });
 
-  it('round-trips retention settings through backup/restore and upgrades schema-11 backups', async () => {
+  it('round-trips retention settings through backup/restore, rejects invalid rows, and upgrades schema-11 backups', async () => {
     const { exportWorkspace, restoreWorkspace } = await import('../src/backup/service.js');
     const { openDb } = await import('../src/db/index.js');
     await post(owner, '/api/retention', { deliveryDays: 14, auditDays: 180 });
@@ -168,6 +238,25 @@ describe('retention', () => {
       .get(ctx.workspaceId) as { delivery_days: number; audit_days: number };
     expect(restored).toEqual({ delivery_days: 14, audit_days: 180 });
     dst.close();
+
+    // Rejects duplicate and out-of-bounds retention_settings rows cleanly with 400.
+    const dup = structuredClone(snap);
+    const firstRow = dup.tables.retention_settings[0];
+    if (firstRow) dup.tables.retention_settings.push({ ...firstRow });
+    const dstDup = openDb(':memory:');
+    expect(() => restoreWorkspace(dstDup, dup, 'fresh-owner-password-123')).toThrow(/at most one/);
+    dstDup.close();
+
+    const oob = structuredClone(snap);
+    if (oob.tables.retention_settings[0]) {
+      oob.tables.retention_settings[0] = {
+        ...oob.tables.retention_settings[0],
+        receipt_days: 2,
+      };
+    }
+    const dstOob = openDb(':memory:');
+    expect(() => restoreWorkspace(dstOob, oob, 'fresh-owner-password-123')).toThrow(/bounds/);
+    dstOob.close();
 
     // Schema-11 backup without retention_settings restores cleanly with defaults.
     const older = structuredClone(snap) as {
