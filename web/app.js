@@ -2115,6 +2115,7 @@ function recapCard(recap, weekly = null) {
       const focused = card.contains(document.activeElement);
       const updated = recapCard(next);
       card.replaceWith(updated);
+      say('');
       if (focused) updated.querySelector('button[aria-pressed="true"]')?.focus();
     } catch (err) {
       if (navGen !== gen || !card.isConnected || id !== swapId) return;
@@ -2130,6 +2131,7 @@ function recapCard(recap, weekly = null) {
       const focused = card.contains(document.activeElement);
       const updated = recapCard(recap, next);
       card.replaceWith(updated);
+      say('');
       if (focused) updated.querySelector('button[aria-pressed="true"]')?.focus();
     } catch (err) {
       if (navGen !== gen || !card.isConnected || id !== swapId) return;

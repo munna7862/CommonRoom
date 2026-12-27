@@ -1056,7 +1056,14 @@ test('Pulse recap toggles to Last 7 days weekly highlights', async ({ page }) =>
     'aria-pressed',
     'true',
   );
+  await expect(page.getByRole('button', { name: 'Last 7 days' })).toBeFocused();
   await noSeriousA11yIssues(page);
   await page.getByRole('button', { name: 'Today' }).click();
   await expect(page.getByRole('heading', { name: 'Recap for today (UTC)' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Today' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Last 7 days' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
+  await expect(page.getByRole('button', { name: 'Today' })).toBeFocused();
 });

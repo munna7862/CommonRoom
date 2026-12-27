@@ -227,6 +227,11 @@ button.primary {
   border-color: var(--accent);
   color: #fff;
 }
+button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--line);
+  font-weight: 600;
+}
 button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
