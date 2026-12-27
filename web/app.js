@@ -835,6 +835,7 @@ async function workPage(taskId) {
     h('option', { value: 'open' }, 'Not done yet'),
     h('option', { value: 'mine' }, 'Mine (in progress or in review)'),
     h('option', { value: 'available' }, 'Available to claim'),
+    h('option', { value: 'waiting' }, 'Waiting for a prerequisite'),
     h('option', { value: 'review' }, 'Waiting for review'),
     h('option', { value: 'stuck' }, 'Blocked or needs handoff'),
     h('option', { value: 'due' }, 'Due today or overdue'),
@@ -880,7 +881,9 @@ async function workPage(taskId) {
           (t.state === 'claimed' || t.state === 'blocked' || t.state === 'in_review')
         );
       case 'available':
-        return t.state === 'todo' || t.state === 'needs_handoff';
+        return (t.state === 'todo' || t.state === 'needs_handoff') && !waitingFor(t);
+      case 'waiting':
+        return waitingFor(t);
       case 'review':
         return t.state === 'in_review';
       case 'due':
@@ -911,6 +914,9 @@ async function workPage(taskId) {
             h(
               'div',
               { class: 'task-meta' },
+              waitingFor(t)
+                ? h('span', { class: 'task-repo' }, 'Waiting for ', t.prerequisite.title)
+                : null,
               repos.get(t.id) !== 'unlinked'
                 ? h('span', { class: 'task-repo' }, repos.get(t.id))
                 : null,
@@ -972,6 +978,86 @@ async function workPage(taskId) {
   );
 }
 
+function waitingFor(task) {
+  return task.prerequisite?.done === false;
+}
+
+function prerequisitePanel(task, run) {
+  const current = task.prerequisite;
+  const editable =
+    task.state === 'todo' &&
+    me.kind === 'human' &&
+    (me.role === 'owner' || task.createdBy === me.id);
+  if (!editable && !current) return null;
+  const panel = h(
+    'div',
+    { class: 'card' },
+    current
+      ? h(
+          'p',
+          {},
+          waitingFor(task) ? 'Waiting for ' : 'Completed prerequisite ',
+          h('a', { href: '#/work/' + encodeURIComponent(current.id) }, current.title),
+        )
+      : null,
+  );
+  if (current && task.state === 'done' && me.kind === 'human' && me.role === 'owner') {
+    panel.append(
+      h(
+        'button',
+        {
+          type: 'button',
+          onclick: () => run('prerequisite', { prerequisiteId: null, version: task.version }),
+        },
+        'Clear completed prerequisite',
+      ),
+    );
+  }
+  if (editable) {
+    const slot = h('div', {});
+    const load = () =>
+      act(async () => {
+        const { tasks } = await api('/api/tasks');
+        if (!panel.isConnected) return;
+        const select = h('select', { id: 'prerequisite-task' }, h('option', { value: '' }, 'None'));
+        for (const item of tasks) {
+          if (item.id !== task.id)
+            select.append(
+              h('option', { value: item.id, selected: item.id === current?.id }, item.title),
+            );
+        }
+        slot.replaceChildren(
+          h(
+            'form',
+            {
+              class: 'row',
+              onsubmit: (e) => {
+                e.preventDefault();
+                run('prerequisite', {
+                  prerequisiteId: select.value || null,
+                  version: task.version,
+                });
+              },
+            },
+            h('label', { for: 'prerequisite-task' }, 'Prerequisite task'),
+            select,
+            h('button', { type: 'submit' }, 'Save prerequisite'),
+          ),
+        );
+        select.focus();
+      });
+    slot.append(
+      h(
+        'button',
+        { type: 'button', onclick: load },
+        current ? 'Change prerequisite' : 'Set prerequisite',
+      ),
+    );
+    panel.append(slot);
+  }
+  return panel;
+}
+
 async function taskPage(id) {
   const gen = navGen;
   const { task: t, checklist, events } = await api(`/api/tasks/${id}`);
@@ -990,7 +1076,7 @@ async function taskPage(id) {
   const g = t.claimGeneration;
   const evidence = h('textarea', { id: 'evidence', rows: 2, maxlength: 4000 });
   const buttons = [];
-  if (t.state === 'todo' || t.state === 'needs_handoff') {
+  if (!waitingFor(t) && (t.state === 'todo' || t.state === 'needs_handoff')) {
     buttons.push(
       h(
         'button',
@@ -1341,6 +1427,7 @@ async function taskPage(id) {
       })(),
       h('div', { class: 'actions' }, buttons),
     ),
+    prerequisitePanel(t, run),
     compareSlot,
     checklistBlock(t, checklist, run),
     dueForm,

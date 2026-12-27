@@ -317,4 +317,17 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX c4_moves_game ON c4_moves(game_id, seq);
   `,
+  // 15: a task can wait for one other task in its own workspace.
+  `
+  CREATE UNIQUE INDEX tasks_workspace_id_pair ON tasks(workspace_id,id);
+  CREATE TABLE task_prerequisites (
+    workspace_id TEXT NOT NULL,
+    task_id TEXT NOT NULL PRIMARY KEY,
+    prerequisite_id TEXT NOT NULL,
+    CHECK (task_id <> prerequisite_id),
+    FOREIGN KEY (workspace_id, task_id) REFERENCES tasks(workspace_id,id) ON DELETE RESTRICT,
+    FOREIGN KEY (workspace_id, prerequisite_id) REFERENCES tasks(workspace_id,id) ON DELETE RESTRICT
+  );
+  CREATE INDEX prerequisite_targets ON task_prerequisites(workspace_id, prerequisite_id);
+  `,
 ];

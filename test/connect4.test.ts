@@ -387,7 +387,7 @@ describe('Connect Four', () => {
       .game;
 
     const backup = exportWorkspace(ctx.db);
-    expect(backup.schemaVersion).toBe(14);
+    expect(backup.schemaVersion).toBe(15);
     expect(backup.tables.c4_games).toHaveLength(1);
     expect(backup.tables.c4_moves).toHaveLength(1);
 
