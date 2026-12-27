@@ -749,7 +749,7 @@ function checksText(c) {
   return `${c.done} of ${c.total} checklist item${c.total === 1 ? '' : 's'} done`;
 }
 
-const GITHUB_URL_RE = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(?:issues|pull)\/(\d+)$/;
+const GITHUB_URL_RE = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(?:issues|pull)\/([1-9]\d*)$/;
 function safeGithubUrl(value) {
   if (typeof value !== 'string' || value.length > 300) return null;
   try {

@@ -70,6 +70,8 @@ describe('task GitHub links', () => {
       'https://github.com/../repo/issues/1',
       'https://github.com/org/../issues/1',
       'https://github.com/org/repo/issues/abc',
+      'https://github.com/org/repo/issues/0',
+      '   ',
       'javascript:alert(1)',
       'https://github.com/org/repo/issues/1\u200b',
       `https://github.com/org/repo/issues/1#${'a'.repeat(300)}`,
@@ -175,9 +177,13 @@ describe('task GitHub links', () => {
       github_url: string | null;
     };
     expect(row.github_url).toBeNull();
+    const ev = ctx.db
+      .prepare("SELECT body FROM task_events WHERE task_id = ? AND kind = 'github_url_set'")
+      .get(t.id) as { body: string };
+    expect(ev.body).not.toContain('github.com');
   });
 
-  it('round-trips through backup/restore, rejects invalid URLs, and upgrades schema-12 backups', async () => {
+  it('round-trips through backup/restore, rejects invalid and non-canonical URLs, and upgrades schema-12 backups', async () => {
     const t = (
       await call(owner, '/api/tasks', {
         title: 'Backed up',
@@ -204,6 +210,16 @@ describe('task GitHub links', () => {
       bad.tables.tasks[0].github_url = 'https://evil.example/org/repo/pull/12';
     }
     expect(() => restoreWorkspace(openDb(':memory:'), bad, 'a-new-owner-password')).toThrow();
+
+    const nonCanonical = structuredClone(backup) as unknown as {
+      tables: { tasks: Record<string, unknown>[] };
+    };
+    if (nonCanonical.tables.tasks[0]) {
+      nonCanonical.tables.tasks[0].github_url = 'https://github.com/org/repo/pull/12/';
+    }
+    expect(() =>
+      restoreWorkspace(openDb(':memory:'), nonCanonical, 'a-new-owner-password'),
+    ).toThrow();
 
     const old = structuredClone(backup) as unknown as {
       schemaVersion: number;

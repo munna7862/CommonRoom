@@ -1087,6 +1087,10 @@ test('owner can configure and persist retention settings on the Audit log page',
 });
 
 test('a task can carry a read-only GitHub link that is never fetched', async ({ page }, info) => {
+  const external: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('github.com')) external.push(req.url());
+  });
   await signIn(page);
   await page.goto('/#/work');
   const title = `Linked ${info.project.name}-${Date.now().toString(36)}`;
@@ -1111,4 +1115,5 @@ test('a task can carry a read-only GitHub link that is never fetched', async ({ 
   await page.getByRole('button', { name: 'Clear link' }).click();
   await expect(page.getByRole('link', { name: prUrl })).toHaveCount(0);
   await noSeriousA11yIssues(page);
+  expect(external).toEqual([]);
 });

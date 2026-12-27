@@ -361,7 +361,9 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
   }
   const taskIds = new Set(tables.tasks.map((row) => row.id));
   for (const t of tables.tasks) {
-    if (t.github_url !== null) githubUrl(t.github_url);
+    if (t.github_url !== null && githubUrl(t.github_url) !== t.github_url) {
+      invalid('non-canonical github_url');
+    }
   }
   const checksPerTask = new Map<Value | undefined, number>();
   for (const c of tables.task_checks) {

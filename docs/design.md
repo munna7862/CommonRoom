@@ -112,7 +112,7 @@ Which check guards which write:
 
 ### GitHub links
 
-- A task can carry an optional read-only link to a GitHub issue or pull request (`githubUrl` on create; `POST /api/tasks/:id/github-url` with `{ githubUrl, version }`, where `githubUrl` is a link or `null` to clear and leaving it out is a 400, by the owner or the task's creator, CAS on `version`, refused once the task is done). Only `https://github.com/<owner>/<repo>/issues/<n>` or `/pull/<n>` (no userinfo, port, query, `.`/`..` segments or hidden characters; max 300 characters; optional fragment) is accepted (400 `bad_github_url` otherwise). Each change is a `github_url_set` or `github_url_cleared` history entry.
+- A task can carry an optional read-only link to a GitHub issue or pull request (`githubUrl` on create; `POST /api/tasks/:id/github-url` with `{ githubUrl, version }`, where `githubUrl` is a link, `null` or `''` to clear and leaving it out is a 400, by the owner or the task's creator, CAS on `version`, refused once the task is done). Only `https://github.com/<owner>/<repo>/issues/<n>` or `/pull/<n>` (positive issue/PR number, no userinfo, port, query, `.`/`..` segments or hidden characters; max 300 characters; optional fragment) is accepted (400 `bad_github_url` otherwise). Each change is a `github_url_set` or `github_url_cleared` history entry.
 - CommonRoom **never fetches** the link or shows previews. The web UI renders it as an inert external anchor (`target="_blank" rel="noopener noreferrer"`), and agents see `githubUrl` in `list_tasks` and `get_task`. Backups validate and keep `github_url` (schema 13; older backups restore with `null`). Erasing the task's creator clears `github_url` alongside its title and criteria.
 
 ### Status lines
