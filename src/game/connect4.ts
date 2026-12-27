@@ -170,6 +170,10 @@ export class Connect4Service {
     this.gameFor(actor, gameId);
   }
 
+  requireGamesRoomAccess(actor: Actor): void {
+    this.rooms.requireMember(actor, this.gamesRoom(actor));
+  }
+
   list(actor: Actor) {
     const roomId = this.gamesRoom(actor);
     this.rooms.requireMember(actor, roomId);
@@ -298,12 +302,15 @@ export class Connect4Service {
       }
       const winnerId = actor.id === game.player_x_id ? game.player_o_id : game.player_x_id;
       const iso = this.now().toISOString();
-      this.db
+      const res = this.db
         .prepare(
           `UPDATE c4_games SET state = 'closed', winner_id = ?, next_player_id = NULL, version = version + 1, updated_at = ?
            WHERE id = ? AND version = ?`,
         )
         .run(winnerId, iso, game.id, game.version);
+      if (res.changes !== 1) {
+        throw conflict('The board changed since you looked. Reload and try again.', 'stale_turn');
+      }
       return this.view(this.gameFor(actor, game.id));
     })();
   }
@@ -331,6 +338,7 @@ export function connect4Routes(app: FastifyInstance, db: Db, c4: Connect4Service
         key: key(req.headers['idempotency-key']),
         payload: { opponentId: body.opponentId ?? null },
         now: now(),
+        authorize: () => c4.requireGamesRoomAccess(actor),
       },
       () => ({ status: 201, body: { game: c4.create(actor, { opponentId: body.opponentId }) } }),
     );

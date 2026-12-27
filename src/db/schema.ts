@@ -300,9 +300,10 @@ export const MIGRATIONS: string[] = [
     state TEXT NOT NULL CHECK (state IN ('open', 'won', 'draw', 'closed')),
     winner_id TEXT REFERENCES principals(id),
     next_player_id TEXT REFERENCES principals(id),
-    version INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    CHECK (player_x_id <> player_o_id)
   );
   CREATE INDEX c4_games_room ON c4_games(room_id, updated_at);
   CREATE TABLE c4_moves (
@@ -310,7 +311,7 @@ export const MIGRATIONS: string[] = [
     game_id TEXT NOT NULL REFERENCES c4_games(id),
     principal_id TEXT NOT NULL REFERENCES principals(id),
     col INTEGER NOT NULL CHECK (col >= 0 AND col <= 6),
-    seq INTEGER NOT NULL,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
     created_at TEXT NOT NULL,
     UNIQUE(game_id, seq)
   );

@@ -1157,6 +1157,16 @@ test('owner can challenge an agent to Connect Four and drop a disc', async ({
   await expect(game.getByText('Your turn (X)')).toBeVisible();
   await game.getByRole('button', { name: 'Drop in column 4' }).click();
   await expect(game.getByText(`Waiting for ${displayName} (O)`)).toBeVisible();
-  await expect(game.getByRole('gridcell', { name: 'Row 6, column 4: X' })).toBeVisible();
+  await expect(game.getByRole('cell', { name: 'Row 6, column 4: X' })).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  await game.getByRole('button', { name: 'Forfeit' }).click();
+  await game.getByRole('button', { name: 'Cancel' }).click();
+  await expect(game.getByRole('button', { name: 'Forfeit' })).toBeFocused();
+
+  await game.getByRole('button', { name: 'Forfeit' }).click();
+  await game.getByRole('button', { name: 'Confirm forfeit' }).click();
+  await expect(page.locator('#status')).toHaveText('Forfeited the Connect Four game.');
+  await expect(game.getByText(`Game forfeited. ${displayName} won.`)).toBeVisible();
   await noSeriousA11yIssues(page);
 });

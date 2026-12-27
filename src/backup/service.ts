@@ -7,7 +7,7 @@ import { MIGRATIONS } from '../db/schema.js';
 import { badRequest, conflict } from '../domain/errors.js';
 import { newId } from '../domain/ids.js';
 import { displayName, githubUrl, handle } from '../domain/validate.js';
-import { C4_COLS, dropDisc, emptyBoard } from '../game/connect4.js';
+import { C4_COLS, C4_ROWS, dropDisc, emptyBoard, hasWinner } from '../game/connect4.js';
 import { RETENTION_BOUNDS } from '../retention.js';
 import { MAX_PINS } from '../rooms/service.js';
 import { CHECK_MAX, MAX_CHECKS } from '../tasks/service.js';
@@ -393,9 +393,15 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
     if (n > MAX_CHECKS) invalid('too many checklist items on a task');
     checksPerTask.set(c.task_id, n);
   }
+  const roomMap = new Map(tables.rooms.map((row) => [row.id, row]));
   const c4GameMap = new Map<Value | undefined, Row>();
   for (const g of tables.c4_games) {
-    if (!roomIds.has(g.room_id)) invalid('Connect Four game for an unknown room');
+    if (roomMap.get(g.room_id)?.kind !== 'game') {
+      invalid('Connect Four game must belong to a games room');
+    }
+    if (typeof g.version !== 'number' || !Number.isInteger(g.version) || g.version < 1) {
+      invalid('invalid Connect Four version');
+    }
     if (
       !principalMap.has(g.player_x_id) ||
       !principalMap.has(g.player_o_id) ||
@@ -446,7 +452,9 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
     const moves = c4MovesByGame.get(gameId) ?? [];
     moves.sort((a, b) => (a.seq as number) - (b.seq as number));
     const board = emptyBoard();
+    let winnerMark: 'X' | 'O' | null = null;
     for (let i = 0; i < moves.length; i++) {
+      if (winnerMark !== null) invalid('Connect Four move after winning move');
       const m = moves[i] as Row;
       if (m.seq !== i + 1) invalid('Connect Four move sequence gap');
       const expected = i % 2 === 0 ? g.player_x_id : g.player_o_id;
@@ -455,6 +463,20 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
       if (dropDisc(board, m.col as number, mark) === -1) {
         invalid('Connect Four column overflow');
       }
+      if (hasWinner(board, mark)) winnerMark = mark;
+    }
+    if (g.state === 'won') {
+      const expectedWinner =
+        winnerMark === 'X' ? g.player_x_id : winnerMark === 'O' ? g.player_o_id : null;
+      if (!expectedWinner || g.winner_id !== expectedWinner) {
+        invalid('won Connect Four game does not match board');
+      }
+    } else if (g.state === 'draw') {
+      if (winnerMark !== null || moves.length !== C4_ROWS * C4_COLS) {
+        invalid('draw Connect Four game does not match board');
+      }
+    } else if (winnerMark !== null || moves.length >= C4_ROWS * C4_COLS) {
+      invalid('unfinished Connect Four game already ended');
     }
     if (g.state === 'open') {
       const expectedNext = moves.length % 2 === 0 ? g.player_x_id : g.player_o_id;

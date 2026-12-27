@@ -660,29 +660,34 @@ button.danger {
   margin-top: 12px;
 }
 .c4-controls,
-.c4-board {
+.c4-row {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 4px;
-  max-width: 320px;
 }
 .c4-controls {
+  max-width: 320px;
   margin: 8px 0 4px;
 }
 .c4-drop {
+  min-height: 44px;
   padding: 6px 0;
   min-width: 0;
   font-weight: 600;
   font-size: 0.85rem;
 }
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .c4-board {
+  display: grid;
+  gap: 4px;
+  max-width: 320px;
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 4px;
-}
-.c4-row {
-  display: contents;
 }
 .c4-cell {
   aspect-ratio: 1 / 1;

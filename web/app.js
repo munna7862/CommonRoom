@@ -1540,17 +1540,34 @@ function connect4GameView(game, gen) {
             ? `Your turn (${game.playerXId === me.id ? 'X' : 'O'})`
             : `Waiting for ${nameOf(game.nextPlayerId)} (${game.nextPlayerId === game.playerXId ? 'X' : 'O'})`;
 
-  const drop = (col) =>
-    act(async () => {
-      await api(`/api/games/connect4/${game.id}/moves`, {
-        method: 'POST',
-        body: { col, expectedSeq: game.nextSeq },
-        idem: true,
-      });
-      if (navGen === gen) await funPage();
-    });
+  const refreshOnConflict = async (fn) => {
+    try {
+      await fn();
+    } catch (e) {
+      if (
+        e?.status === 409 &&
+        (e.code === 'stale_turn' || e.code === 'game_closed' || e.code === 'column_full') &&
+        navGen === gen
+      ) {
+        await funPage();
+      }
+      throw e;
+    }
+  };
 
-  const confirmSlot = h('span', { class: 'row' });
+  const drop = (col) =>
+    act(() =>
+      refreshOnConflict(async () => {
+        await api(`/api/games/connect4/${game.id}/moves`, {
+          method: 'POST',
+          body: { col, expectedSeq: game.nextSeq },
+          idem: true,
+        });
+        if (navGen === gen) await funPage();
+      }),
+    );
+
+  const confirmSlot = h('span', { class: 'actions' });
   const forfeitBtn =
     isPlayer && game.state === 'open'
       ? h(
@@ -1575,17 +1592,19 @@ function connect4GameView(game, gen) {
                   type: 'button',
                   class: 'danger',
                   onclick: () =>
-                    act(async () => {
-                      await api(`/api/games/connect4/${game.id}/forfeit`, {
-                        method: 'POST',
-                        body: {},
-                        idem: true,
-                      });
-                      if (navGen === gen) {
-                        await funPage();
-                        say('Forfeited the Connect Four game.');
-                      }
-                    }),
+                    act(() =>
+                      refreshOnConflict(async () => {
+                        await api(`/api/games/connect4/${game.id}/forfeit`, {
+                          method: 'POST',
+                          body: {},
+                          idem: true,
+                        });
+                        if (navGen === gen) {
+                          await funPage();
+                          say('Forfeited the Connect Four game.');
+                        }
+                      }),
+                    ),
                 },
                 'Confirm forfeit',
               );
@@ -1600,7 +1619,11 @@ function connect4GameView(game, gen) {
 
   const controls = h(
     'div',
-    { class: 'c4-controls', role: 'group', 'aria-label': 'Drop a disc' },
+    {
+      class: 'c4-controls',
+      role: 'group',
+      'aria-label': `Drop a disc: ${nameOf(game.playerXId)} vs ${nameOf(game.playerOId)}`,
+    },
     Array.from({ length: 7 }, (_, col) => {
       const full = game.board[0]?.[col] !== null;
       return h(
@@ -1621,7 +1644,7 @@ function connect4GameView(game, gen) {
     'div',
     {
       class: 'c4-board',
-      role: 'grid',
+      role: 'table',
       'aria-label': `Connect Four board: ${nameOf(game.playerXId)} vs ${nameOf(game.playerOId)}`,
     },
     game.board.map((row, r) =>
@@ -1632,7 +1655,7 @@ function connect4GameView(game, gen) {
           h(
             'div',
             {
-              role: 'gridcell',
+              role: 'cell',
               class: `c4-cell${cell === 'X' ? ' c4-x' : cell === 'O' ? ' c4-o' : ''}`,
               'aria-label': `Row ${r + 1}, column ${c + 1}: ${cell ?? 'empty'}`,
             },
