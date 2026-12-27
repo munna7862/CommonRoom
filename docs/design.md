@@ -174,7 +174,7 @@ English, lowercase a–z words from a bundled word list, no repeats in a round, 
 
 ### Daily recap (as built)
 
-`GET /api/recap[?day=YYYY-MM-DD]` gives any member a count-only summary of one UTC day, today by default and up to 7 days back: tasks finished (done or approved, with up to 10 titles), sent back, blocked and handed off (released or lease ran out), all from task history. Café posts and people, and the day's crew chain (theme, words, players, state), appear only for someone who is in those rooms. No AI text and nothing new is stored. Pulse shows it with Today and Yesterday buttons.
+`GET /api/recap[?day=YYYY-MM-DD]` gives any member a count-only summary of one UTC day, today by default and up to 7 days back: tasks finished (done or approved, with up to 10 titles), sent back, blocked and handed off (released or lease ran out), all from task history. Non-deleted café posts and people, and the day's crew chain (theme, words, players, state), appear only for someone who is in those rooms. `GET /api/recap/weekly` aggregates the rolling last 7 UTC days (`startDay`–`endDay`, up to 15 finished titles, non-deleted café posts/people, and game rounds, wins, words, and players) with the same room-membership checks. No AI text and nothing new is stored. Pulse shows it with Today, Yesterday, and Last 7 days buttons.
 
 ## 11. Cost envelope
 

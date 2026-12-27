@@ -7,6 +7,7 @@ import type { Actor } from '../domain/types.js';
 /** How many days back the recap can look, today included. */
 export const RECAP_DAYS = 7;
 const FINISHED_SHOWN = 10;
+const WEEKLY_FINISHED_SHOWN = 15;
 
 export interface Recap {
   day: string;
@@ -24,9 +25,17 @@ export interface Recap {
   game: { theme: string; state: 'open' | 'won' | 'closed'; words: number; players: number } | null;
 }
 
+export interface WeeklyRecap {
+  startDay: string;
+  endDay: string;
+  tasks: Recap['tasks'];
+  cafe: Recap['cafe'];
+  games: { rounds: number; won: number; words: number; players: number } | null;
+}
+
 /**
- * A count-only summary of one UTC day: no AI text, no new tracking. Task numbers come from task
- * history; café and game numbers only for someone who is in those rooms.
+ * A count-only summary of one UTC day (or the last 7 UTC days): no AI text, no new tracking.
+ * Task numbers come from task history; café and game numbers only for someone who is in those rooms.
  */
 export class RecapService {
   constructor(
@@ -52,8 +61,34 @@ export class RecapService {
       throw badRequest(`The recap covers the last ${RECAP_DAYS} days (UTC).`, 'out_of_range');
     const from = `${day}T00:00:00.000Z`;
     const to = new Date(Date.parse(from) + 864e5).toISOString();
-    const ws = actor.workspaceId;
 
+    return {
+      day,
+      tasks: this.tasksSummary(actor.workspaceId, from, to, FINISHED_SHOWN),
+      cafe: this.cafe(actor, from, to),
+      game: this.game(actor, day),
+    };
+  }
+
+  /** Rolling 7-day UTC summary ending today, for "what we built" highlights. */
+  week(actor: Actor): WeeklyRecap {
+    const endDay = this.now().toISOString().slice(0, 10);
+    const startDay = new Date(Date.parse(`${endDay}T00:00:00.000Z`) - (RECAP_DAYS - 1) * 864e5)
+      .toISOString()
+      .slice(0, 10);
+    const from = `${startDay}T00:00:00.000Z`;
+    const to = new Date(Date.parse(`${endDay}T00:00:00.000Z`) + 864e5).toISOString();
+
+    return {
+      startDay,
+      endDay,
+      tasks: this.tasksSummary(actor.workspaceId, from, to, WEEKLY_FINISHED_SHOWN),
+      cafe: this.cafe(actor, from, to),
+      games: this.gamesRange(actor, startDay, endDay),
+    };
+  }
+
+  private tasksSummary(ws: string, from: string, to: string, limit: number): Recap['tasks'] {
     const counts = this.db
       .prepare(
         `SELECT e.kind, COUNT(*) AS n FROM task_events e JOIN tasks t ON t.id = e.task_id
@@ -79,27 +114,22 @@ export class RecapService {
            AND e.kind IN ('done', 'approved')
          ORDER BY e.created_at DESC, e.id DESC LIMIT ?`,
       )
-      .all(ws, from, to, FINISHED_SHOWN) as {
+      .all(ws, from, to, limit) as {
       id: string;
       title: string;
       finished_by: string | null;
     }[];
 
     return {
-      day,
-      tasks: {
-        finished: n('done', 'approved'),
-        sentBack: n('returned'),
-        blocked: n('blocked'),
-        handedOff: n('released', 'lease_expired'),
-        finishedList: finishedList.map((r) => ({
-          id: r.id,
-          title: r.title,
-          finishedBy: r.finished_by,
-        })),
-      },
-      cafe: this.cafe(actor, from, to),
-      game: this.game(actor, day),
+      finished: n('done', 'approved'),
+      sentBack: n('returned'),
+      blocked: n('blocked'),
+      handedOff: n('released', 'lease_expired'),
+      finishedList: finishedList.map((r) => ({
+        id: r.id,
+        title: r.title,
+        finishedBy: r.finished_by,
+      })),
     };
   }
 
@@ -118,7 +148,7 @@ export class RecapService {
     if (!room) return null;
     const row = this.db
       .prepare(
-        'SELECT COUNT(*) AS posts, COUNT(DISTINCT author_id) AS people FROM messages WHERE room_id = ? AND created_at >= ? AND created_at < ?',
+        'SELECT COUNT(*) AS posts, COUNT(DISTINCT author_id) AS people FROM messages WHERE room_id = ? AND created_at >= ? AND created_at < ? AND deleted_at IS NULL',
       )
       .get(room, from, to) as { posts: number; people: number };
     return { posts: row.posts, people: row.people };
@@ -140,10 +170,37 @@ export class RecapService {
       .get(g.id) as { words: number; players: number };
     return { theme: g.theme, state: g.state, words: row.words, players: row.players };
   }
+
+  private gamesRange(actor: Actor, startDay: string, endDay: string): WeeklyRecap['games'] {
+    const room = this.memberRoom(actor, 'game');
+    if (!room) return null;
+    const summary = this.db
+      .prepare(
+        `SELECT COUNT(*) AS rounds, SUM(CASE WHEN state = 'won' THEN 1 ELSE 0 END) AS won
+         FROM games WHERE room_id = ? AND day >= ? AND day <= ?`,
+      )
+      .get(room, startDay, endDay) as { rounds: number; won: number | null };
+    const turns = this.db
+      .prepare(
+        `SELECT COUNT(*) AS words, COUNT(DISTINCT gt.principal_id) AS players
+         FROM game_turns gt JOIN games g ON g.id = gt.game_id
+         WHERE g.room_id = ? AND g.day >= ? AND g.day <= ? AND gt.kind = 'word'`,
+      )
+      .get(room, startDay, endDay) as { words: number; players: number };
+    return {
+      rounds: summary.rounds,
+      won: summary.won ?? 0,
+      words: turns.words,
+      players: turns.players,
+    };
+  }
 }
 
 export function recapRoutes(app: FastifyInstance, recap: RecapService) {
   app.get<{ Querystring: { day?: string } }>('/api/recap', async (req) => ({
     recap: recap.day(requireActor(req), req.query.day),
+  }));
+  app.get('/api/recap/weekly', async (req) => ({
+    weekly: recap.week(requireActor(req)),
   }));
 }

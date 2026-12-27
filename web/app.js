@@ -2019,16 +2019,28 @@ async function inboxPage() {
 
 const SEEN_KEY = () => `commonroom-pulse-seen-${me.id}`;
 
-/** Count-only daily recap (UTC). The Today/Yesterday buttons swap the card in place. */
-function recapCard(recap) {
-  const t = recap.tasks;
+/** Count-only daily or 7-day highlights recap (UTC). Buttons swap the card in place. */
+function recapCard(recap, weekly = null) {
+  const data = weekly ?? recap;
+  const t = data.tasks;
   const line = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const today = new Date().toISOString().slice(0, 10);
   const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  const heading = weekly
+    ? 'Highlights for the last 7 days (UTC)'
+    : `Recap for ${recap.day === today ? 'today' : recap.day} (UTC)`;
+  const gameLine = weekly
+    ? weekly.games
+      ? `Crew chain: ${line(weekly.games.rounds, 'round', 'rounds')} (${weekly.games.won} won), ${line(weekly.games.words, 'word', 'words')} by ${line(weekly.games.players, 'player', 'players')}`
+      : null
+    : recap.game
+      ? `Crew chain (${recap.game.theme}): ${line(recap.game.words, 'word', 'words')} by ${line(recap.game.players, 'player', 'players')}, ${recap.game.state === 'won' ? 'finished' : recap.game.state === 'open' ? 'still open' : 'closed'}`
+      : null;
   const card = h(
     'section',
     { class: 'card', 'aria-labelledby': 'recap-h' },
-    h('h2', { id: 'recap-h' }, `Recap for ${recap.day === today ? 'today' : recap.day} (UTC)`),
+    h('h2', { id: 'recap-h' }, heading),
+    weekly ? h('p', { class: 'muted' }, `${weekly.startDay} through ${weekly.endDay} (UTC)`) : null,
     h(
       'p',
       {},
@@ -2053,36 +2065,43 @@ function recapCard(recap) {
           ),
         )
       : null,
-    recap.cafe
+    data.cafe
       ? h(
           'p',
           {},
-          `Café: ${line(recap.cafe.posts, 'post', 'posts')} from ${line(recap.cafe.people, 'person', 'people')}`,
+          `Café: ${line(data.cafe.posts, 'post', 'posts')} from ${line(data.cafe.people, 'person', 'people')}`,
         )
       : null,
-    recap.game
-      ? h(
-          'p',
-          {},
-          `Crew chain (${recap.game.theme}): ${line(recap.game.words, 'word', 'words')} by ${line(recap.game.players, 'player', 'players')}, ${recap.game.state === 'won' ? 'finished' : recap.game.state === 'open' ? 'still open' : 'closed'}`,
-        )
-      : null,
+    gameLine ? h('p', {}, gameLine) : null,
     h(
       'div',
       { class: 'actions' },
       h(
         'button',
-        { type: 'button', 'aria-pressed': String(recap.day === today), onclick: () => swap(today) },
+        {
+          type: 'button',
+          'aria-pressed': String(!weekly && recap.day === today),
+          onclick: () => swap(today),
+        },
         'Today',
       ),
       h(
         'button',
         {
           type: 'button',
-          'aria-pressed': String(recap.day === yesterday),
+          'aria-pressed': String(!weekly && recap.day === yesterday),
           onclick: () => swap(yesterday),
         },
         'Yesterday',
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          'aria-pressed': String(Boolean(weekly)),
+          onclick: () => swapWeekly(),
+        },
+        'Last 7 days',
       ),
     ),
   );
@@ -2096,6 +2115,23 @@ function recapCard(recap) {
       const focused = card.contains(document.activeElement);
       const updated = recapCard(next);
       card.replaceWith(updated);
+      say('');
+      if (focused) updated.querySelector('button[aria-pressed="true"]')?.focus();
+    } catch (err) {
+      if (navGen !== gen || !card.isConnected || id !== swapId) return;
+      say(err.message);
+      if (err.status === 401) route('#/login');
+    }
+  }
+  async function swapWeekly() {
+    const id = ++swapId;
+    try {
+      const { weekly: next } = await api('/api/recap/weekly');
+      if (navGen !== gen || !card.isConnected || id !== swapId) return;
+      const focused = card.contains(document.activeElement);
+      const updated = recapCard(recap, next);
+      card.replaceWith(updated);
+      say('');
       if (focused) updated.querySelector('button[aria-pressed="true"]')?.focus();
     } catch (err) {
       if (navGen !== gen || !card.isConnected || id !== swapId) return;
