@@ -34,6 +34,7 @@ export function taskRoutes(app: FastifyInstance, db: Db, tasks: TaskService, now
             reviewRequired: body.reviewRequired,
             peerId: body.peerId,
             dueOn: body.dueOn,
+            githubUrl: body.githubUrl,
           }),
         },
       }),
@@ -92,6 +93,12 @@ export function taskRoutes(app: FastifyInstance, db: Db, tasks: TaskService, now
   action('due', (a, id, b) =>
     tasks.setDue(a, id, {
       dueOn: Object.hasOwn(b, 'dueOn') ? b.dueOn : undefined,
+      version: b.version,
+    }),
+  );
+  action('github-url', (a, id, b) =>
+    tasks.setGithubUrl(a, id, {
+      githubUrl: Object.hasOwn(b, 'githubUrl') ? b.githubUrl : undefined,
       version: b.version,
     }),
   );

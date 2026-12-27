@@ -43,6 +43,7 @@ interface TaskRow {
   reviewer_id: string | null;
   peer_id: string | null;
   due_on: string | null;
+  github_url: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -89,6 +90,7 @@ const view = (t: TaskRow) => ({
   reviewerId: t.reviewer_id,
   peerId: t.peer_id,
   dueOn: t.due_on,
+  githubUrl: t.github_url,
   createdAt: t.created_at,
   updatedAt: t.updated_at,
 });
@@ -292,6 +294,7 @@ export class TaskService {
       reviewRequired?: unknown;
       peerId?: unknown;
       dueOn?: unknown;
+      githubUrl?: unknown;
     },
   ): TaskView {
     const title = v.text(input.title, 'Title', 120);
@@ -301,6 +304,7 @@ export class TaskService {
         : v.text(input.criteria, 'Acceptance criteria', 2000);
     const reviewRequired = input.reviewRequired !== false;
     const dueOn = this.dueDay(input.dueOn);
+    const githubUrl = this.parseGithubUrl(input.githubUrl);
     const id = newId();
     const now = this.nowIso();
     this.db.transaction(() => {
@@ -310,8 +314,8 @@ export class TaskService {
           : this.validPeer(actor, input.peerId, reviewRequired);
       this.db
         .prepare(
-          `INSERT INTO tasks (id, workspace_id, title, criteria, state, created_by, review_required, peer_id, due_on, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO tasks (id, workspace_id, title, criteria, state, created_by, review_required, peer_id, due_on, github_url, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -322,11 +326,13 @@ export class TaskService {
           reviewRequired ? 1 : 0,
           peerId,
           dueOn,
+          githubUrl,
           now,
           now,
         );
       this.addEvent(id, actor.id, 'created');
       if (dueOn) this.addEvent(id, actor.id, 'due_set', dueOn);
+      if (githubUrl) this.addEvent(id, actor.id, 'github_url_set', githubUrl);
       if (peerId) this.addEvent(id, actor.id, 'peer_set', '', {});
     })();
     return view(this.row(id) as TaskRow);
@@ -761,6 +767,44 @@ export class TaskService {
       if (dueOn === t.due_on) return;
       this.update(t, { due_on: dueOn });
       this.addEvent(t.id, actor.id, dueOn ? 'due_set' : 'due_cleared', dueOn ?? '');
+    });
+  }
+
+  /** Optional read-only GitHub issue/PR URL: null when absent, otherwise validated. */
+  private parseGithubUrl(value: unknown): string | null {
+    if (value === undefined || value === null || value === '') return null;
+    return v.githubUrl(value);
+  }
+
+  /** The owner or the task's creator sets, updates or clears (null) the GitHub link. CAS on version. */
+  setGithubUrl(
+    actor: Actor,
+    id: string,
+    input: { githubUrl: unknown; version: unknown },
+  ): TaskView {
+    return this.write(actor, id, (t) => {
+      const isOwner = actor.kind === 'human' && actor.role === 'owner';
+      if (!isOwner && actor.id !== t.created_by)
+        throw forbidden(
+          'Only the owner or the task creator can change the GitHub link.',
+          'not_allowed',
+        );
+      if (typeof input.version !== 'number') throw badRequest('version is required.');
+      if (input.version !== t.version)
+        throw conflict(
+          'This task changed since you looked. Reload and try again.',
+          'stale_version',
+        );
+      if (t.state === 'done') throw conflict('This task is already done.', 'bad_state');
+      if (input.githubUrl === undefined)
+        throw badRequest(
+          'githubUrl is required: an https://github.com/<owner>/<repo>/issues/<n> or /pull/<n> link, or null to clear it.',
+          'bad_github_url',
+        );
+      const url = this.parseGithubUrl(input.githubUrl);
+      if (url === t.github_url) return;
+      this.update(t, { github_url: url });
+      this.addEvent(t.id, actor.id, url ? 'github_url_set' : 'github_url_cleared', url ?? '');
     });
   }
 

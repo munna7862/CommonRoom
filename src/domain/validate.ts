@@ -49,3 +49,60 @@ export function isCalendarDay(value: unknown): value is string {
   const t = Date.parse(`${value}T00:00:00.000Z`);
   return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === value;
 }
+
+const GITHUB_PATH = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(?:issues|pull)\/(\d+)\/?$/;
+export const GITHUB_URL_MAX = 300;
+
+/**
+ * Validates an optional GitHub issue or pull request link. Never fetches anything.
+ * Allows https://github.com/<owner>/<repo>/issues/<n> or /pull/<n> with no userinfo, port or query.
+ */
+export function githubUrl(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw badRequest(
+      'githubUrl must be an https://github.com/<owner>/<repo>/issues/<n> or /pull/<n> link.',
+      'bad_github_url',
+    );
+  }
+  const v = value.trim();
+  if (v.length === 0 || v.length > GITHUB_URL_MAX || hasHiddenChars(v)) {
+    throw badRequest(
+      `githubUrl must be a valid GitHub issue or PR link (at most ${GITHUB_URL_MAX} characters).`,
+      'bad_github_url',
+    );
+  }
+  let url: URL;
+  try {
+    url = new URL(v);
+  } catch {
+    throw badRequest(
+      'githubUrl must be an https://github.com/<owner>/<repo>/issues/<n> or /pull/<n> link.',
+      'bad_github_url',
+    );
+  }
+  const match = GITHUB_PATH.exec(url.pathname);
+  const badSeg = (s: string | undefined) => !s || s === '.' || s === '..';
+  if (
+    url.protocol !== 'https:' ||
+    url.hostname !== 'github.com' ||
+    url.port !== '' ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.search !== '' ||
+    !match ||
+    badSeg(match[1]) ||
+    badSeg(match[2])
+  ) {
+    throw badRequest(
+      'githubUrl must be an https://github.com/<owner>/<repo>/issues/<n> or /pull/<n> link.',
+      'bad_github_url',
+    );
+  }
+  // Canonicalize trailing slash while keeping an optional safe fragment (e.g. #issuecomment-123).
+  const normalizedPath = url.pathname.replace(/\/$/, '');
+  const out = `${url.origin}${normalizedPath}${url.hash}`;
+  if (out.length > GITHUB_URL_MAX) {
+    throw badRequest(`githubUrl must be at most ${GITHUB_URL_MAX} characters.`, 'bad_github_url');
+  }
+  return out;
+}

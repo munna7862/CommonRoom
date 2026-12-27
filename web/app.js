@@ -749,6 +749,32 @@ function checksText(c) {
   return `${c.done} of ${c.total} checklist item${c.total === 1 ? '' : 's'} done`;
 }
 
+const GITHUB_URL_RE = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(?:issues|pull)\/(\d+)$/;
+function safeGithubUrl(value) {
+  if (typeof value !== 'string' || value.length > 300) return null;
+  try {
+    const u = new URL(value);
+    const m = GITHUB_URL_RE.exec(u.pathname);
+    if (
+      u.protocol !== 'https:' ||
+      u.hostname !== 'github.com' ||
+      u.port ||
+      u.username ||
+      u.password ||
+      u.search ||
+      !m ||
+      m[1] === '.' ||
+      m[1] === '..' ||
+      m[2] === '.' ||
+      m[2] === '..'
+    )
+      return null;
+    return `${u.origin}${u.pathname}${u.hash}`;
+  } catch {
+    return null;
+  }
+}
+
 async function workPage(taskId) {
   const gen = navGen;
   if (taskId) return taskPage(taskId);
@@ -758,6 +784,12 @@ async function workPage(taskId) {
   const review = h('input', { id: 'review', type: 'checkbox', checked: true });
   const peer = peerSelect('peer');
   const due = h('input', { id: 'due', type: 'date' });
+  const ghUrl = h('input', {
+    id: 'github-url',
+    type: 'url',
+    maxlength: 300,
+    placeholder: 'https://github.com/owner/repo/issues/1',
+  });
   const form = h(
     'form',
     {
@@ -773,6 +805,7 @@ async function workPage(taskId) {
               reviewRequired: review.checked,
               ...(review.checked && peer.value ? { peerId: peer.value } : {}),
               ...(due.value ? { dueOn: due.value } : {}),
+              ...(ghUrl.value.trim() ? { githubUrl: ghUrl.value.trim() } : {}),
             },
             idem: true,
           });
@@ -787,6 +820,8 @@ async function workPage(taskId) {
     h('label', {}, review, ' Needs a review before it is done'),
     h('label', { for: 'due' }, 'Due by (optional, UTC day)'),
     due,
+    h('label', { for: 'github-url' }, 'GitHub issue or PR link (optional, never fetched)'),
+    ghUrl,
     h('label', { for: 'peer' }, 'Second opinion from (optional)'),
     peer,
     h('button', { class: 'primary', type: 'submit' }, 'Add task'),
@@ -1000,6 +1035,38 @@ async function taskPage(id) {
               'button',
               { type: 'button', onclick: () => run('due', { dueOn: null, version: t.version }) },
               'Clear due date',
+            )
+          : null,
+      )
+    : null;
+  const ghInput = h('input', {
+    id: 'github-url-pick',
+    type: 'url',
+    maxlength: 300,
+    placeholder: 'https://github.com/owner/repo/issues/1',
+    value: t.githubUrl ?? '',
+  });
+  const ghForm = canSetDue
+    ? h(
+        'form',
+        {
+          class: 'row',
+          onsubmit: (e) => {
+            e.preventDefault();
+            run('github-url', { githubUrl: ghInput.value.trim() || null, version: t.version });
+          },
+        },
+        h('label', { for: 'github-url-pick', class: 'muted' }, 'GitHub link (never fetched)'),
+        ghInput,
+        h('button', { type: 'submit' }, 'Save link'),
+        t.githubUrl
+          ? h(
+              'button',
+              {
+                type: 'button',
+                onclick: () => run('github-url', { githubUrl: null, version: t.version }),
+              },
+              'Clear link',
             )
           : null,
       )
@@ -1223,11 +1290,27 @@ async function taskPage(id) {
           )
         : null,
       t.peerId ? h('div', { class: 'muted' }, 'Second opinion from ', nameOf(t.peerId)) : null,
+      (() => {
+        const href = safeGithubUrl(t.githubUrl);
+        return href
+          ? h(
+              'div',
+              { class: 'muted' },
+              'GitHub: ',
+              h(
+                'a',
+                { href, target: '_blank', rel: 'noopener noreferrer', class: 'audit-target' },
+                href,
+              ),
+            )
+          : null;
+      })(),
       h('div', { class: 'actions' }, buttons),
     ),
     compareSlot,
     checklistBlock(t, checklist, run),
     dueForm,
+    ghForm,
     peerForm,
     opinionForm,
     evidenceForm,
