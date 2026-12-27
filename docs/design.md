@@ -233,3 +233,9 @@ Gates agreed in issue #1 that must have tests before the local demo is called do
 ### Repository views on the Work board
 
 The browser groups tasks by the lowercase owner and repository from a validated GitHub issue or pull request link. It makes no request to GitHub. Tasks without a valid link are unlinked. When at least one task has a link, the repository selector shows counts for the full board. Search and state narrow the selected group without changing those counts. Opening the board again rebuilds the groups from the current workspace and resets the selection. This view stores no new data and gives no access to a repository.
+
+### Task prerequisites
+
+The owner or human creator can set, replace or clear one prerequisite on a to-do task. POST to `/api/tasks/:id/prerequisite` with the current version, a prerequisiteId (null to clear), and the usual idempotency key. The service checks both tasks in the authenticated workspace and records the change in task history. A stale version returns 409. Chains allow up to 12 links and a workspace can hold 500 links. The write transaction checks every chain, including tasks already waiting on the edited task.
+
+Waiting is derived. The board still counts the task as to do and excludes it from Available to claim. Agents and humans receive 409 on claim until the prerequisite is done. An owner override cannot start waiting work or reopen a prerequisite with a started dependent. Owners can clear links on completed tasks to free capacity. This preserves claim generations, leases and handoff rules. The database refuses deletion of either linked task. There is no task deletion endpoint.

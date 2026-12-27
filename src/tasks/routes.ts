@@ -75,6 +75,14 @@ export function taskRoutes(app: FastifyInstance, db: Db, tasks: TaskService, now
     });
   };
 
+  action('prerequisite', (a, id, b) =>
+    tasks.setPrerequisite(
+      a,
+      id,
+      Object.hasOwn(b, 'prerequisiteId') ? b.prerequisiteId : undefined,
+      b.version,
+    ),
+  );
   action('claim', (a, id, b) => tasks.claim(a, id, b.version));
   action('renew', (a, id, b) => tasks.renew(a, id, b.generation));
   action('block', (a, id, b) => tasks.block(a, id, b.generation, b.reason));

@@ -1216,3 +1216,41 @@ test('repository view groups linked tasks locally alongside board filters', asyn
   await noSeriousA11yIssues(page);
   expect(requests).toEqual([]);
 });
+
+test('a waiting task links to the prerequisite and becomes claimable after completion', async ({
+  page,
+}, info) => {
+  await signIn(page);
+  await page.goto('/#/work');
+  const tag = `${info.project.name}-${Date.now()}`;
+  const first = 'Prepare ' + tag,
+    second = 'Release ' + tag;
+  for (const title of [first, second]) {
+    await page.getByLabel('New task').fill(title);
+    await page.getByLabel('Needs a review before it is done').uncheck();
+    await page.getByRole('button', { name: 'Add task' }).click();
+    await expect(page.getByRole('link', { name: title })).toBeVisible();
+  }
+  await page.getByRole('link', { name: second }).click();
+  await page.getByRole('button', { name: 'Set prerequisite' }).click();
+  const select = page.getByLabel('Prerequisite task');
+  await select.selectOption({ label: first });
+  await page.getByRole('button', { name: 'Save prerequisite' }).click();
+  await expect(page.getByText('Waiting for', { exact: false }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Claim', exact: true })).toHaveCount(0);
+  await noSeriousA11yIssues(page);
+  await page.getByRole('link', { name: 'Back to the board' }).click();
+  await page.locator('#task-show').selectOption('waiting');
+  await expect(page.getByRole('link', { name: second })).toBeVisible();
+  await page.getByRole('link', { name: second }).click();
+  await page.getByRole('link', { name: first }).click();
+  await page.getByRole('button', { name: 'Claim', exact: true }).click();
+  await page.getByLabel('Evidence').fill('Ready ' + tag);
+  await page.getByRole('button', { name: 'Add evidence' }).click();
+  await expect(page.getByText('Ready ' + tag)).toBeVisible();
+  await page.getByRole('button', { name: 'Submit', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Submit', exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Back to the board' }).click();
+  await page.getByRole('link', { name: second }).click();
+  await expect(page.getByRole('button', { name: 'Claim', exact: true })).toBeVisible();
+});

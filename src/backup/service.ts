@@ -10,10 +10,11 @@ import { displayName, githubUrl, handle } from '../domain/validate.js';
 import { C4_COLS, C4_ROWS, dropDisc, emptyBoard, hasWinner } from '../game/connect4.js';
 import { RETENTION_BOUNDS } from '../retention.js';
 import { MAX_PINS } from '../rooms/service.js';
+import { MAX_EDGES, validGraph } from '../tasks/prerequisites.js';
 import { CHECK_MAX, MAX_CHECKS } from '../tasks/service.js';
 
 const FORMAT = 'commonroom-backup-v1';
-const BACKUP_SCHEMA_VERSION = 14;
+const BACKUP_SCHEMA_VERSION = 15;
 // Explicit table allowlist. Never select passwords, session/token/code hashes or receipt bodies.
 const TABLES = [
   'workspaces',
@@ -27,6 +28,7 @@ const TABLES = [
   'reactions',
   'pins',
   'tasks',
+  'task_prerequisites',
   'task_events',
   'task_checks',
   'approvals',
@@ -106,6 +108,7 @@ const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
     'created_at',
     'updated_at',
   ],
+  task_prerequisites: ['workspace_id', 'task_id', 'prerequisite_id'],
   task_events: [
     'id',
     'task_id',
@@ -267,6 +270,7 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
     'principals',
     'rooms',
     'tasks',
+    'task_prerequisites',
     'approvals',
     'audit_events',
     'retention_settings',
@@ -375,6 +379,26 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
     if (e.check_id !== null && !(typeof e.kind === 'string' && e.kind.startsWith('check_')))
       invalid('only checklist history can name a checklist item');
   }
+  const states = new Map(tables.tasks.map((t) => [t.id, t.state]));
+  const edges = new Map<string, string>();
+  if (tables.task_prerequisites.length > MAX_EDGES) invalid('too many prerequisites');
+  for (const edge of tables.task_prerequisites) {
+    const { task_id: id, prerequisite_id: target } = edge;
+    if (
+      typeof id !== 'string' ||
+      typeof target !== 'string' ||
+      !id ||
+      !target ||
+      !states.has(id) ||
+      !states.has(target) ||
+      edges.has(id)
+    )
+      invalid('invalid prerequisite');
+    if (states.get(id) !== 'todo' && states.get(target) !== 'done')
+      invalid('unfinished prerequisite on started task');
+    edges.set(id, target);
+  }
+  if (!validGraph(edges)) invalid('cyclic or overlong prerequisite chain');
   const taskIds = new Set(tables.tasks.map((row) => row.id));
   for (const t of tables.tasks) {
     if (t.github_url !== null && githubUrl(t.github_url) !== t.github_url) {
@@ -498,11 +522,12 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
 function upgradeBackup(value: unknown): unknown {
   if (!plainObject(value) || !plainObject(value.tables)) return value;
   const from = value.schemaVersion;
-  if (typeof from !== 'number' || !Number.isInteger(from) || from < 4 || from > 13) return value;
+  if (typeof from !== 'number' || !Number.isInteger(from) || from < 4 || from > 14) return value;
   const tables: Record<string, unknown> = { ...value.tables };
+  if (!Object.hasOwn(tables, 'task_prerequisites')) tables.task_prerequisites = [];
   const tasks = tables.tasks;
   if (!Array.isArray(tasks)) return value;
-  const added: Record<string, null> = { github_url: null };
+  const added: Record<string, null> = from < 13 ? { github_url: null } : {};
   if (from === 4 || from === 5) added.due_on = null;
   if (from === 4) added.peer_id = null;
   tables.tasks = tasks.map((row) => {

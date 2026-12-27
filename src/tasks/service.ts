@@ -5,6 +5,7 @@ import { newId } from '../domain/ids.js';
 import type { Actor } from '../domain/types.js';
 import * as v from '../domain/validate.js';
 import type { DomainEvent, EventBus } from '../events.js';
+import { validGraph } from './prerequisites.js';
 
 export const LEASE_MS = 2 * 3600 * 1000;
 export const VERDICTS = { looks_good: 'Looks good', concerns: 'Concerns' } as const;
@@ -44,6 +45,9 @@ interface TaskRow {
   peer_id: string | null;
   due_on: string | null;
   github_url: string | null;
+  prerequisite_id?: string | null;
+  prerequisite_state?: TaskState;
+  prerequisite_title?: string;
   created_at: string;
   updated_at: string;
 }
@@ -91,6 +95,9 @@ const view = (t: TaskRow) => ({
   peerId: t.peer_id,
   dueOn: t.due_on,
   githubUrl: t.github_url,
+  prerequisite: t.prerequisite_id
+    ? { id: t.prerequisite_id, title: t.prerequisite_title, done: t.prerequisite_state === 'done' }
+    : null,
   createdAt: t.created_at,
   updatedAt: t.updated_at,
 });
@@ -103,6 +110,9 @@ export type TaskView = ReturnType<typeof view>;
  * - a write with an old generation never changes state; it is kept as stale evidence and gets 409
  * - review comes from a different actor and is bound to the current evidence revision
  */
+const taskSql = `SELECT t.*, p.id AS prerequisite_id, p.title AS prerequisite_title, p.state AS prerequisite_state
+ FROM tasks t LEFT JOIN task_prerequisites e ON e.workspace_id=t.workspace_id AND e.task_id=t.id
+ LEFT JOIN tasks p ON p.workspace_id=t.workspace_id AND p.id=e.prerequisite_id`;
 export class TaskService {
   constructor(
     private readonly db: Db,
@@ -115,7 +125,7 @@ export class TaskService {
   }
 
   private row(id: string): TaskRow | undefined {
-    return this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
+    return this.db.prepare(`${taskSql} WHERE t.id = ?`).get(id) as TaskRow | undefined;
   }
 
   private taskFor(actor: Actor, id: string): TaskRow {
@@ -345,7 +355,7 @@ export class TaskService {
         throw badRequest('Unknown state.');
       const rows = this.db
         .prepare(
-          'SELECT * FROM tasks WHERE workspace_id = ? AND (? IS NULL OR state = ?) ORDER BY updated_at DESC',
+          `${taskSql} WHERE t.workspace_id = ? AND (? IS NULL OR t.state = ?) ORDER BY t.updated_at DESC`,
         )
         .all(actor.workspaceId, filter.state ?? null, filter.state ?? null) as TaskRow[];
       const counts = new Map(
@@ -441,6 +451,57 @@ export class TaskService {
     })();
   }
 
+  setPrerequisite(actor: Actor, id: string, prerequisiteId: unknown, version: unknown): TaskView {
+    return this.write(actor, id, (t) => {
+      if (actor.kind !== 'human' || (actor.role !== 'owner' && actor.id !== t.created_by))
+        throw forbidden('Only the owner or human creator can edit prerequisites.', 'not_allowed');
+      if (typeof version !== 'number') throw badRequest('version is required.');
+      if (version !== t.version) throw conflict('Reload the task before editing.', 'stale_version');
+      const retire = actor.role === 'owner' && t.state === 'done' && prerequisiteId === null;
+      if (t.state !== 'todo' && !retire)
+        throw conflict(
+          'Only to-do tasks can change prerequisites. Owners can clear completed links.',
+          'bad_state',
+        );
+      if (prerequisiteId !== null) {
+        if (typeof prerequisiteId !== 'string' || !prerequisiteId || prerequisiteId === id)
+          throw badRequest('Choose a different task or clear the prerequisite.');
+        this.taskFor(actor, prerequisiteId);
+      }
+      if (prerequisiteId === t.prerequisite_id) return;
+      // Acquire the write lock and check the version before reading the graph. Errors roll back the edit.
+      this.update(t, {});
+      if (prerequisiteId === null) {
+        this.db
+          .prepare('DELETE FROM task_prerequisites WHERE workspace_id=? AND task_id=?')
+          .run(t.workspace_id, id);
+      } else {
+        const edges = new Map(
+          this.db
+            .prepare('SELECT task_id, prerequisite_id FROM task_prerequisites WHERE workspace_id=?')
+            .raw()
+            .all(t.workspace_id) as [string, string][],
+        );
+        edges.set(id, prerequisiteId);
+        if (!validGraph(edges))
+          throw conflict(
+            'Avoid cycles, chains over 12 links or more than 500 prerequisites per workspace.',
+            'invalid_prerequisite',
+          );
+        this.db
+          .prepare(`INSERT INTO task_prerequisites(workspace_id,task_id,prerequisite_id) VALUES(?,?,?)
+          ON CONFLICT(task_id) DO UPDATE SET prerequisite_id=excluded.prerequisite_id`)
+          .run(t.workspace_id, id, prerequisiteId);
+      }
+      this.addEvent(
+        id,
+        actor.id,
+        prerequisiteId ? 'prerequisite_set' : 'prerequisite_cleared',
+        prerequisiteId ?? '',
+      );
+    });
+  }
+
   claim(actor: Actor, id: string, version: unknown): TaskView {
     if (typeof version !== 'number') throw badRequest('version is required.');
     return this.write(actor, id, (t) => {
@@ -455,6 +516,8 @@ export class TaskService {
           'not_claimable',
         );
       }
+      if (t.prerequisite_id && t.prerequisite_state !== 'done')
+        throw conflict('Finish the prerequisite before claiming this task.', 'waiting');
       // Keeps the second opinion independent whichever comes first: a named peer can't take the work.
       if (t.peer_id === actor.id)
         throw forbidden(
@@ -931,6 +994,19 @@ export class TaskService {
     if (!STATES.includes(state)) throw badRequest('Unknown state.');
     const reason = v.text(input.reason, 'Reason', 500);
     return this.write(actor, id, (t) => {
+      if (state !== 'todo' && t.prerequisite_id && t.prerequisite_state !== 'done')
+        throw conflict('Complete the prerequisite or remove the link first.', 'waiting');
+      if (
+        t.state === 'done' &&
+        state !== 'done' &&
+        this.db
+          .prepare(`
+        SELECT 1 FROM task_prerequisites e JOIN tasks d ON d.id=e.task_id AND d.workspace_id=e.workspace_id
+        WHERE e.workspace_id=? AND e.prerequisite_id=? AND d.state<>'todo' LIMIT 1
+      `)
+          .get(t.workspace_id, t.id)
+      )
+        throw conflict('A task depending on this one has already started.', 'dependent_started');
       const keepsClaim = state === 'claimed' || state === 'blocked';
       if (keepsClaim && !t.claimant_id)
         throw badRequest('There is no claimant to put back on this task.');
