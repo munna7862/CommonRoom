@@ -228,7 +228,7 @@ describe('retention', () => {
     const { openDb } = await import('../src/db/index.js');
     await post(owner, '/api/retention', { deliveryDays: 14, auditDays: 180 });
     const snap = exportWorkspace(ctx.db);
-    expect(snap.schemaVersion).toBe(13);
+    expect(snap.schemaVersion).toBe(14);
     expect(snap.tables.retention_settings).toHaveLength(1);
 
     const dst = openDb(':memory:');

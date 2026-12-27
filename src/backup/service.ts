@@ -7,12 +7,13 @@ import { MIGRATIONS } from '../db/schema.js';
 import { badRequest, conflict } from '../domain/errors.js';
 import { newId } from '../domain/ids.js';
 import { displayName, githubUrl, handle } from '../domain/validate.js';
+import { C4_COLS, dropDisc, emptyBoard } from '../game/connect4.js';
 import { RETENTION_BOUNDS } from '../retention.js';
 import { MAX_PINS } from '../rooms/service.js';
 import { CHECK_MAX, MAX_CHECKS } from '../tasks/service.js';
 
 const FORMAT = 'commonroom-backup-v1';
-const BACKUP_SCHEMA_VERSION = 13;
+const BACKUP_SCHEMA_VERSION = 14;
 // Explicit table allowlist. Never select passwords, session/token/code hashes or receipt bodies.
 const TABLES = [
   'workspaces',
@@ -31,6 +32,8 @@ const TABLES = [
   'approvals',
   'games',
   'game_turns',
+  'c4_games',
+  'c4_moves',
   'audit_events',
   'retention_settings',
 ] as const;
@@ -142,6 +145,19 @@ const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
   ],
   games: ['id', 'room_id', 'day', 'theme', 'target_length', 'state', 'version', 'created_at'],
   game_turns: ['id', 'game_id', 'principal_id', 'kind', 'word', 'seq', 'created_at'],
+  c4_games: [
+    'id',
+    'room_id',
+    'player_x_id',
+    'player_o_id',
+    'state',
+    'winner_id',
+    'next_player_id',
+    'version',
+    'created_at',
+    'updated_at',
+  ],
+  c4_moves: ['id', 'game_id', 'principal_id', 'col', 'seq', 'created_at'],
   audit_events: ['id', 'workspace_id', 'actor_id', 'action', 'target', 'created_at'],
   retention_settings: [
     'workspace_id',
@@ -377,21 +393,90 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
     if (n > MAX_CHECKS) invalid('too many checklist items on a task');
     checksPerTask.set(c.task_id, n);
   }
+  const c4GameMap = new Map<Value | undefined, Row>();
+  for (const g of tables.c4_games) {
+    if (!roomIds.has(g.room_id)) invalid('Connect Four game for an unknown room');
+    if (
+      !principalMap.has(g.player_x_id) ||
+      !principalMap.has(g.player_o_id) ||
+      g.player_x_id === g.player_o_id
+    ) {
+      invalid('invalid Connect Four players');
+    }
+    if (g.state !== 'open' && g.state !== 'won' && g.state !== 'draw' && g.state !== 'closed') {
+      invalid('invalid Connect Four state');
+    }
+    if (g.winner_id !== null && g.winner_id !== g.player_x_id && g.winner_id !== g.player_o_id) {
+      invalid('invalid Connect Four winner');
+    }
+    if (g.state === 'open') {
+      if (g.winner_id !== null) invalid('open Connect Four game cannot have a winner');
+      if (g.next_player_id !== g.player_x_id && g.next_player_id !== g.player_o_id) {
+        invalid('open Connect Four game needs a valid next player');
+      }
+    } else if (g.next_player_id !== null) {
+      invalid('finished Connect Four game cannot have a next player');
+    }
+    if (g.state === 'won' && g.winner_id === null) {
+      invalid('won Connect Four game needs a winner');
+    }
+    if (g.state === 'draw' && g.winner_id !== null) {
+      invalid('draw Connect Four game cannot have a winner');
+    }
+    c4GameMap.set(g.id, g);
+  }
+  const c4MovesByGame = new Map<Value | undefined, Row[]>();
+  for (const m of tables.c4_moves) {
+    const g = c4GameMap.get(m.game_id);
+    if (!g) invalid('Connect Four move for an unknown game');
+    if (m.principal_id !== g.player_x_id && m.principal_id !== g.player_o_id) {
+      invalid('Connect Four move by non-player');
+    }
+    if (typeof m.col !== 'number' || !Number.isInteger(m.col) || m.col < 0 || m.col >= C4_COLS) {
+      invalid('Connect Four move column out of range');
+    }
+    if (typeof m.seq !== 'number' || !Number.isInteger(m.seq) || m.seq < 1) {
+      invalid('invalid Connect Four move sequence');
+    }
+    const list = c4MovesByGame.get(m.game_id) ?? [];
+    list.push(m);
+    c4MovesByGame.set(m.game_id, list);
+  }
+  for (const [gameId, g] of c4GameMap) {
+    const moves = c4MovesByGame.get(gameId) ?? [];
+    moves.sort((a, b) => (a.seq as number) - (b.seq as number));
+    const board = emptyBoard();
+    for (let i = 0; i < moves.length; i++) {
+      const m = moves[i] as Row;
+      if (m.seq !== i + 1) invalid('Connect Four move sequence gap');
+      const expected = i % 2 === 0 ? g.player_x_id : g.player_o_id;
+      if (m.principal_id !== expected) invalid('Connect Four move out of turn');
+      const mark = m.principal_id === g.player_x_id ? 'X' : 'O';
+      if (dropDisc(board, m.col as number, mark) === -1) {
+        invalid('Connect Four column overflow');
+      }
+    }
+    if (g.state === 'open') {
+      const expectedNext = moves.length % 2 === 0 ? g.player_x_id : g.player_o_id;
+      if (g.next_player_id !== expectedNext) invalid('Connect Four next player mismatch');
+    }
+  }
 }
 /**
  * Older files lack what was added since: schema 4 has no tasks.peer_id (no second opinion), schemas
  * 4 and 5 have no tasks.due_on (no due day), schemas before 8 have no pins and schemas before 9
  * no task checklists (nor task_events.check_id); schemas before 10 have no read markers;
  * schemas before 11 have no message edit or delete times; schemas before 12 have no
- * retention_settings; schemas before 13 have no tasks.github_url. Schema 7 only added the status
- * table, which backups never carry.
+ * retention_settings; schemas before 13 have no tasks.github_url; schemas before 14 have no
+ * Connect Four games (c4_games, c4_moves). Schema 7 only added the status table, which backups
+ * never carry.
  * Fill these in as null or empty so an older backup still restores; anything else about the file
  * is checked as usual.
  */
 function upgradeBackup(value: unknown): unknown {
   if (!plainObject(value) || !plainObject(value.tables)) return value;
   const from = value.schemaVersion;
-  if (typeof from !== 'number' || !Number.isInteger(from) || from < 4 || from > 12) return value;
+  if (typeof from !== 'number' || !Number.isInteger(from) || from < 4 || from > 13) return value;
   const tables: Record<string, unknown> = { ...value.tables };
   const tasks = tables.tasks;
   if (!Array.isArray(tasks)) return value;
@@ -409,6 +494,8 @@ function upgradeBackup(value: unknown): unknown {
   // No read markers yet: everyone sees the room's messages as unread once after the restore.
   if (!Object.hasOwn(tables, 'room_reads')) tables.room_reads = [];
   if (!Object.hasOwn(tables, 'retention_settings')) tables.retention_settings = [];
+  if (!Object.hasOwn(tables, 'c4_games')) tables.c4_games = [];
+  if (!Object.hasOwn(tables, 'c4_moves')) tables.c4_moves = [];
   const messages = tables.messages;
   if (!Array.isArray(messages)) return value;
   tables.messages = messages.map((row) =>

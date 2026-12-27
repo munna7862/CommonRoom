@@ -105,6 +105,9 @@ export function eraseMember(
     ).run(m.id, m.id);
     db.prepare('DELETE FROM room_reads WHERE principal_id = ?').run(m.id);
     db.prepare('DELETE FROM room_members WHERE principal_id = ?').run(m.id);
+    db.prepare(
+      "UPDATE c4_games SET state = 'closed', winner_id = NULL, next_player_id = NULL, version = version + 1, updated_at = ? WHERE state = 'open' AND (player_x_id = ? OR player_o_id = ?)",
+    ).run(iso, m.id, m.id);
 
     // Work they held is fenced (old generation) and waits for someone else, as after a restore.
     const held = db

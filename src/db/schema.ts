@@ -290,4 +290,30 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE tasks ADD COLUMN github_url TEXT;
   `,
+  // 14: async two-player Connect Four games in the games room.
+  `
+  CREATE TABLE c4_games (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    player_x_id TEXT NOT NULL REFERENCES principals(id),
+    player_o_id TEXT NOT NULL REFERENCES principals(id),
+    state TEXT NOT NULL CHECK (state IN ('open', 'won', 'draw', 'closed')),
+    winner_id TEXT REFERENCES principals(id),
+    next_player_id TEXT REFERENCES principals(id),
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX c4_games_room ON c4_games(room_id, updated_at);
+  CREATE TABLE c4_moves (
+    id TEXT PRIMARY KEY,
+    game_id TEXT NOT NULL REFERENCES c4_games(id),
+    principal_id TEXT NOT NULL REFERENCES principals(id),
+    col INTEGER NOT NULL CHECK (col >= 0 AND col <= 6),
+    seq INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(game_id, seq)
+  );
+  CREATE INDEX c4_moves_game ON c4_moves(game_id, seq);
+  `,
 ];

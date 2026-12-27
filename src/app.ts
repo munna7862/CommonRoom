@@ -11,6 +11,7 @@ import { BudgetService } from './budgets/service.js';
 import type { Db } from './db/index.js';
 import { AppError } from './domain/errors.js';
 import { EventBus } from './events.js';
+import { Connect4Service, connect4Routes } from './game/connect4.js';
 import { funRoutes } from './game/routes.js';
 import { GameService } from './game/service.js';
 import { inboxRoutes } from './inbox/routes.js';
@@ -113,6 +114,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   authRoutes(app, deps.db, auth, deps.secureCookies ?? false);
   roomRoutes(app, deps.db, rooms, now);
+  connect4Routes(app, deps.db, new Connect4Service(deps.db, rooms, now), now);
   funRoutes(app, deps.db, games, now);
   taskRoutes(app, deps.db, tasks, now);
   inboxRoutes(app, inbox);
