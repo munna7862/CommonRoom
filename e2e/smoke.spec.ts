@@ -1170,3 +1170,49 @@ test('owner can challenge an agent to Connect Four and drop a disc', async ({
   await expect(game.getByText(`Game forfeited. ${displayName} won.`)).toBeVisible();
   await noSeriousA11yIssues(page);
 });
+
+test('repository view groups linked tasks locally alongside board filters', async ({
+  page,
+}, info) => {
+  const requests: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('github.com')) requests.push(req.url());
+  });
+  await signIn(page);
+  await page.goto('/#/work');
+  const prefix = 'repo' + Date.now() + info.project.name;
+  for (const [label, path] of [
+    ['Issue', 'Team/Client/issues/1'],
+    ['Fix', 'team/client/pull/3'],
+    ['Other', 'Other/Client/issues/2'],
+    ['Offline', ''],
+  ] as const) {
+    await page.getByLabel('New task').fill(prefix + label);
+    if (path)
+      await page
+        .getByLabel('GitHub issue or PR link (optional, never fetched)')
+        .fill('https://github.com/' + prefix + path);
+    await page.getByRole('button', { name: 'Add task' }).click();
+    await expect(page.getByRole('link', { name: prefix + label })).toBeVisible();
+  }
+  const filter = page.getByLabel('GitHub repository', { exact: true });
+  await expect(filter).toBeVisible();
+  await filter.selectOption((prefix + 'team/client').toLowerCase());
+  const links = page.locator('.task-title');
+  await expect(links).toHaveCount(2);
+  await page.getByLabel('Search tasks').fill(prefix + 'Fix');
+  await expect(links).toHaveText([prefix + 'Fix']);
+  const repo = (prefix + 'team/client').toLowerCase();
+  await expect(page.locator('.task-repo')).toHaveText(repo);
+  await expect(filter.locator('option:checked')).toHaveText(repo + ' (2)');
+  await page.locator('#task-show').selectOption('review');
+  await expect(links).toHaveCount(0);
+  await page.locator('#task-show').selectOption('all');
+  await page.getByLabel('Search tasks').fill(prefix);
+  await filter.selectOption('unlinked');
+  await expect(links).toHaveText([prefix + 'Offline']);
+  await filter.selectOption('all');
+  await expect(links).toHaveCount(4);
+  await noSeriousA11yIssues(page);
+  expect(requests).toEqual([]);
+});

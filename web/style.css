@@ -711,3 +711,8 @@ button:disabled {
   border-color: var(--warn);
   color: var(--panel);
 }
+
+.task-repo {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}

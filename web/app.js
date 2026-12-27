@@ -839,9 +839,35 @@ async function workPage(taskId) {
     h('option', { value: 'stuck' }, 'Blocked or needs handoff'),
     h('option', { value: 'due' }, 'Due today or overdue'),
   );
+  // Only the tasks returned for this workspace contribute to options and counts.
+  const repos = new Map();
+  const counts = new Map();
+  for (const task of tasks) {
+    const href = safeGithubUrl(task.githubUrl);
+    const repo = href
+      ? new URL(href).pathname.split('/').slice(1, 3).join('/').toLowerCase()
+      : 'unlinked';
+    repos.set(task.id, repo);
+    counts.set(repo, (counts.get(repo) ?? 0) + 1);
+  }
+  const repository = h(
+    'select',
+    { id: 'task-repository' },
+    h('option', { value: 'all' }, 'All repositories and unlinked'),
+    [...counts.keys()]
+      .sort()
+      .map((repo) =>
+        h(
+          'option',
+          { value: repo },
+          `${repo === 'unlinked' ? 'Unlinked' : repo} (${counts.get(repo)})`,
+        ),
+      ),
+  );
   const board = h('div', {});
   const summary = h('p', { class: 'muted', role: 'status' });
   const matches = (t) => {
+    if (repository.value !== 'all' && repos.get(t.id) !== repository.value) return false;
     const q = search.value.trim().toLowerCase();
     if (q && !`${t.title} ${t.criteria}`.toLowerCase().includes(q)) return false;
     switch (show.value) {
@@ -867,7 +893,8 @@ async function workPage(taskId) {
   };
   const draw = () => {
     const shown = tasks.filter(matches);
-    const filtered = search.value.trim() !== '' || show.value !== 'all';
+    const filtered =
+      search.value.trim() !== '' || show.value !== 'all' || repository.value !== 'all';
     summary.textContent = filtered ? `Showing ${shown.length} of ${tasks.length} tasks.` : '';
     const groups = STATES.map((s) => {
       const items = shown.filter((t) => t.state === s);
@@ -884,6 +911,9 @@ async function workPage(taskId) {
             h(
               'div',
               { class: 'task-meta' },
+              repos.get(t.id) !== 'unlinked'
+                ? h('span', { class: 'task-repo' }, repos.get(t.id))
+                : null,
               h('span', { class: `pill state ${t.state}` }, LABEL[t.state]),
               t.claimantId
                 ? h(
@@ -910,12 +940,13 @@ async function workPage(taskId) {
     board.replaceChildren(
       ...groups.filter(Boolean),
       ...(tasks.length && !shown.length
-        ? [h('p', { class: 'muted' }, 'No tasks match. Clear the search or pick All tasks.')]
+        ? [h('p', { class: 'muted' }, 'No tasks match. Clear the search or change the filters.')]
         : []),
     );
   };
   search.addEventListener('input', draw);
   show.addEventListener('change', draw);
+  repository.addEventListener('change', draw);
   draw();
   const filters = tasks.length
     ? h(
@@ -925,6 +956,9 @@ async function workPage(taskId) {
         search,
         h('label', { for: 'task-show' }, 'Show'),
         show,
+        counts.size > 1 || !counts.has('unlinked')
+          ? [h('label', { for: 'task-repository' }, 'GitHub repository'), repository]
+          : null,
       )
     : null;
   setPage(
