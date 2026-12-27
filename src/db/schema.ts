@@ -286,4 +286,8 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX audit_events_workspace_created ON audit_events(workspace_id, created_at);
   `,
+  // 13: optional read-only GitHub issue/PR link on tasks (never fetched).
+  `
+  ALTER TABLE tasks ADD COLUMN github_url TEXT;
+  `,
 ];

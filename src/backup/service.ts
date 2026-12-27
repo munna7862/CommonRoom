@@ -6,13 +6,13 @@ import type { Db } from '../db/index.js';
 import { MIGRATIONS } from '../db/schema.js';
 import { badRequest, conflict } from '../domain/errors.js';
 import { newId } from '../domain/ids.js';
-import { displayName, handle } from '../domain/validate.js';
+import { displayName, githubUrl, handle } from '../domain/validate.js';
 import { RETENTION_BOUNDS } from '../retention.js';
 import { MAX_PINS } from '../rooms/service.js';
 import { CHECK_MAX, MAX_CHECKS } from '../tasks/service.js';
 
 const FORMAT = 'commonroom-backup-v1';
-const BACKUP_SCHEMA_VERSION = 12;
+const BACKUP_SCHEMA_VERSION = 13;
 // Explicit table allowlist. Never select passwords, session/token/code hashes or receipt bodies.
 const TABLES = [
   'workspaces',
@@ -99,6 +99,7 @@ const ALLOWED_COLUMNS: Record<Table, readonly string[]> = {
     'reviewer_id',
     'peer_id',
     'due_on',
+    'github_url',
     'created_at',
     'updated_at',
   ],
@@ -359,6 +360,11 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
       invalid('only checklist history can name a checklist item');
   }
   const taskIds = new Set(tables.tasks.map((row) => row.id));
+  for (const t of tables.tasks) {
+    if (t.github_url !== null && githubUrl(t.github_url) !== t.github_url) {
+      invalid('non-canonical github_url');
+    }
+  }
   const checksPerTask = new Map<Value | undefined, number>();
   for (const c of tables.task_checks) {
     if (!taskIds.has(c.task_id)) invalid('checklist item for an unknown task');
@@ -377,27 +383,27 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
  * 4 and 5 have no tasks.due_on (no due day), schemas before 8 have no pins and schemas before 9
  * no task checklists (nor task_events.check_id); schemas before 10 have no read markers;
  * schemas before 11 have no message edit or delete times; schemas before 12 have no
- * retention_settings. Schema 7 only added the status table, which backups never carry.
+ * retention_settings; schemas before 13 have no tasks.github_url. Schema 7 only added the status
+ * table, which backups never carry.
  * Fill these in as null or empty so an older backup still restores; anything else about the file
  * is checked as usual.
  */
 function upgradeBackup(value: unknown): unknown {
   if (!plainObject(value) || !plainObject(value.tables)) return value;
   const from = value.schemaVersion;
-  if (typeof from !== 'number' || !Number.isInteger(from) || from < 4 || from > 11) return value;
+  if (typeof from !== 'number' || !Number.isInteger(from) || from < 4 || from > 12) return value;
   const tables: Record<string, unknown> = { ...value.tables };
-  if (from === 4 || from === 5) {
-    const tasks = tables.tasks;
-    if (!Array.isArray(tasks)) return value;
-    const added: Record<string, null> = { due_on: null };
-    if (from === 4) added.peer_id = null;
-    tables.tasks = tasks.map((row) => {
-      if (!plainObject(row)) return row;
-      const out = { ...row };
-      for (const [k, v] of Object.entries(added)) if (!Object.hasOwn(out, k)) out[k] = v;
-      return out;
-    });
-  }
+  const tasks = tables.tasks;
+  if (!Array.isArray(tasks)) return value;
+  const added: Record<string, null> = { github_url: null };
+  if (from === 4 || from === 5) added.due_on = null;
+  if (from === 4) added.peer_id = null;
+  tables.tasks = tasks.map((row) => {
+    if (!plainObject(row)) return row;
+    const out = { ...row };
+    for (const [k, v] of Object.entries(added)) if (!Object.hasOwn(out, k)) out[k] = v;
+    return out;
+  });
   if (from < 8 && !Object.hasOwn(tables, 'pins')) tables.pins = [];
   if (!Object.hasOwn(tables, 'task_checks')) tables.task_checks = [];
   // No read markers yet: everyone sees the room's messages as unread once after the restore.

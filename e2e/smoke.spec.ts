@@ -1085,3 +1085,35 @@ test('owner can configure and persist retention settings on the Audit log page',
   await expect(page.getByLabel(/Audit log events/)).toHaveValue('120');
   await noSeriousA11yIssues(page);
 });
+
+test('a task can carry a read-only GitHub link that is never fetched', async ({ page }, info) => {
+  const external: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('github.com')) external.push(req.url());
+  });
+  await signIn(page);
+  await page.goto('/#/work');
+  const title = `Linked ${info.project.name}-${Date.now().toString(36)}`;
+  const issueUrl = 'https://github.com/octocat/hello-world/issues/1';
+  const prUrl = 'https://github.com/octocat/hello-world/pull/2';
+  await page.getByLabel('New task').fill(title);
+  await page.getByLabel('GitHub issue or PR link (optional, never fetched)').fill(issueUrl);
+  await page.getByRole('button', { name: 'Add task' }).click();
+  await page.getByRole('link', { name: title }).click();
+
+  const link = page.getByRole('link', { name: issueUrl });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute('href', issueUrl);
+  await expect(link).toHaveAttribute('target', '_blank');
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  await noSeriousA11yIssues(page);
+
+  await page.getByLabel('GitHub link (never fetched)').fill(prUrl);
+  await page.getByRole('button', { name: 'Save link' }).click();
+  await expect(page.getByRole('link', { name: prUrl })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Clear link' }).click();
+  await expect(page.getByRole('link', { name: prUrl })).toHaveCount(0);
+  await noSeriousA11yIssues(page);
+  expect(external).toEqual([]);
+});

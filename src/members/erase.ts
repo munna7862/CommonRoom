@@ -86,7 +86,7 @@ export function eraseMember(
       .run(REMOVED_TEXT, m.id, REMOVED_TEXT).changes;
     const tasks = db
       .prepare(
-        "UPDATE tasks SET title = ?, criteria = CASE WHEN criteria = '' THEN '' ELSE ? END, version = version + 1, updated_at = ? WHERE created_by = ? AND (title <> ? OR (criteria <> '' AND criteria <> ?))",
+        "UPDATE tasks SET title = ?, criteria = CASE WHEN criteria = '' THEN '' ELSE ? END, github_url = NULL, version = version + 1, updated_at = ? WHERE created_by = ? AND (title <> ? OR (criteria <> '' AND criteria <> ?) OR github_url IS NOT NULL)",
       )
       .run(REMOVED_TEXT, REMOVED_TEXT, iso, m.id, REMOVED_TEXT, REMOVED_TEXT).changes;
     db.prepare(

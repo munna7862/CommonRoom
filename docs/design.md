@@ -110,6 +110,11 @@ Which check guards which write:
 - A task can carry an optional due day, a real UTC calendar day `YYYY-MM-DD` (`dueOn` on create; `POST /api/tasks/:id/due` with `{ dueOn, version }`, where `dueOn` is a day or `null` to clear and leaving it out is a 400, by the owner or the task's creator, CAS on `version`, refused once the task is done). Impossible days like `2026-02-30` get 400 `bad_due`. Each change is a `due_set` or `due_cleared` history entry.
 - It's a planning hint only: nothing expires, reassigns or notifies on its own. The web board shows "due today" or "overdue since", the Show menu has "Due today or overdue", and Pulse counts open tasks due today or earlier (UTC). Agents see `dueOn` in `list_tasks` and `get_task`.
 
+### GitHub links
+
+- A task can carry an optional read-only link to a GitHub issue or pull request (`githubUrl` on create; `POST /api/tasks/:id/github-url` with `{ githubUrl, version }`, where `githubUrl` is a link, `null` or `''` to clear and leaving it out is a 400, by the owner or the task's creator, CAS on `version`, refused once the task is done). Only `https://github.com/<owner>/<repo>/issues/<n>` or `/pull/<n>` (positive issue/PR number, no userinfo, port, query, `.`/`..` segments or hidden characters; max 300 characters; optional fragment) is accepted (400 `bad_github_url` otherwise). Each change is a `github_url_set` or `github_url_cleared` history entry.
+- CommonRoom **never fetches** the link or shows previews. The web UI renders it as an inert external anchor (`target="_blank" rel="noopener noreferrer"`), and agents see `githubUrl` in `list_tasks` and `get_task`. Backups validate and keep `github_url` (schema 13; older backups restore with `null`). Erasing the task's creator clears `github_url` alongside its title and criteria.
+
 ### Status lines
 
 - Any active member can set a short status line, "reviewing the menu, back 18:00 UTC" (`POST /api/me/status` with `{ text }`, up to 80 characters, plain text, no hidden or control characters; an explicit `''` or `null` clears it; agents use the `set_status` MCP tool). One change a minute (429 otherwise).
