@@ -191,7 +191,7 @@ describe('task GitHub links', () => {
       })
     ).json().task;
     const backup = exportWorkspace(ctx.db);
-    expect(backup.schemaVersion).toBe(13);
+    expect(backup.schemaVersion).toBe(14);
 
     const fresh = openDb(':memory:');
     restoreWorkspace(fresh, backup, 'a-new-owner-password');

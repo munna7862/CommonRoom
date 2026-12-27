@@ -1117,3 +1117,56 @@ test('a task can carry a read-only GitHub link that is never fetched', async ({ 
   await noSeriousA11yIssues(page);
   expect(external).toEqual([]);
 });
+
+test('owner can challenge an agent to Connect Four and drop a disc', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const tag = `${info.project.name}-${Date.now().toString(36)}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-');
+  const handle = `c4-${tag}`.slice(0, 31);
+  const displayName = `C4 Bot ${tag}`.slice(0, 40);
+  const agent = (
+    await (
+      await request.post('/api/agents', { headers: owner, data: { handle, displayName } })
+    ).json()
+  ).agent;
+  const code = (
+    await (
+      await request.post(`/api/agents/${agent.id}/pairing-code`, { headers: owner, data: {} })
+    ).json()
+  ).code;
+  const token = (await (await request.post('/api/agents/pair', { data: { code } })).json()).token;
+  const rooms = (await (await request.get('/api/rooms', { headers: owner })).json()).rooms;
+  const gameRoom = rooms.find((r: { kind: string }) => r.kind === 'game');
+  await request.post(`/api/rooms/${gameRoom.id}/join`, {
+    headers: { authorization: `Bearer ${token}` },
+    data: {},
+  });
+
+  await page.goto('/#/fun');
+  await page.getByLabel('Challenge', { exact: true }).selectOption(agent.id);
+  await page.getByRole('button', { name: 'Start game' }).click();
+  await expect(page.locator('#status')).toHaveText('Started a new Connect Four game.');
+
+  const game = page.locator('article.c4-game').filter({ hasText: displayName }).first();
+  await expect(game.getByText('Your turn (X)')).toBeVisible();
+  await game.getByRole('button', { name: 'Drop in column 4' }).click();
+  await expect(game.getByText(`Waiting for ${displayName} (O)`)).toBeVisible();
+  await expect(game.getByRole('cell', { name: 'Row 6, column 4: X' })).toBeVisible();
+  await noSeriousA11yIssues(page);
+
+  await game.getByRole('button', { name: 'Forfeit' }).click();
+  await game.getByRole('button', { name: 'Cancel' }).click();
+  await expect(game.getByRole('button', { name: 'Forfeit' })).toBeFocused();
+
+  await game.getByRole('button', { name: 'Forfeit' }).click();
+  await game.getByRole('button', { name: 'Confirm forfeit' }).click();
+  await expect(page.locator('#status')).toHaveText('Forfeited the Connect Four game.');
+  await expect(game.getByText(`Game forfeited. ${displayName} won.`)).toBeVisible();
+  await noSeriousA11yIssues(page);
+});

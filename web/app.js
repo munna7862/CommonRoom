@@ -1447,6 +1447,20 @@ async function funPage() {
   } catch (e) {
     gameBlock = h('p', { class: 'muted' }, e.message);
   }
+  let c4Block;
+  try {
+    const data = await api('/api/games/connect4');
+    const ids = new Set(data.members);
+    for (const g of data.games) {
+      ids.add(g.playerXId);
+      ids.add(g.playerOId);
+    }
+    if ([...ids].some((id) => !members.has(id))) await loadMembers();
+    if (navGen !== gen) return;
+    c4Block = connect4Section(data, gen);
+  } catch (e) {
+    c4Block = h('p', { class: 'muted' }, e.message);
+  }
   const { rooms } = await api('/api/rooms');
   const cafeRoom = rooms.find((r) => r.kind === 'cafe');
   setPage(
@@ -1460,6 +1474,211 @@ async function funPage() {
       cafeRoom ? h('a', { href: `#/rooms/${cafeRoom.id}` }, 'Answer in the café') : null,
     ),
     h('section', { class: 'card' }, h('h2', {}, 'Daily crew chain'), gameBlock),
+    h('section', { class: 'card' }, h('h2', {}, 'Connect Four'), c4Block),
+  );
+}
+
+function connect4Section(data, gen) {
+  const opponents = data.members.filter((id) => id !== me.id);
+  const pick = h(
+    'select',
+    { id: 'c4-opponent' },
+    opponents.map((id) => h('option', { value: id }, nameOf(id))),
+  );
+  const challengeForm = opponents.length
+    ? h(
+        'form',
+        {
+          class: 'row',
+          onsubmit: (e) => {
+            e.preventDefault();
+            act(async () => {
+              await api('/api/games/connect4', {
+                method: 'POST',
+                body: { opponentId: pick.value },
+                idem: true,
+              });
+              if (navGen === gen) {
+                await funPage();
+                say('Started a new Connect Four game.');
+              }
+            });
+          },
+        },
+        h('label', { for: 'c4-opponent', class: 'muted' }, 'Challenge'),
+        pick,
+        h('button', { class: 'primary', type: 'submit' }, 'Start game'),
+      )
+    : h(
+        'p',
+        { class: 'muted' },
+        'Invite another active member into the games room to start a match.',
+      );
+  return h(
+    'div',
+    {},
+    challengeForm,
+    data.games.length
+      ? data.games.map((g) => connect4GameView(g, gen))
+      : h('p', { class: 'muted' }, 'No Connect Four games yet.'),
+  );
+}
+
+function connect4GameView(game, gen) {
+  const isPlayer = game.playerXId === me.id || game.playerOId === me.id;
+  const myTurn = game.state === 'open' && game.nextPlayerId === me.id;
+  const statusText =
+    game.state === 'won'
+      ? `${nameOf(game.winnerId)} won!`
+      : game.state === 'draw'
+        ? 'Draw game.'
+        : game.state === 'closed'
+          ? game.winnerId
+            ? `Game forfeited. ${nameOf(game.winnerId)} won.`
+            : 'Game closed.'
+          : myTurn
+            ? `Your turn (${game.playerXId === me.id ? 'X' : 'O'})`
+            : `Waiting for ${nameOf(game.nextPlayerId)} (${game.nextPlayerId === game.playerXId ? 'X' : 'O'})`;
+
+  const refreshOnConflict = async (fn) => {
+    try {
+      await fn();
+    } catch (e) {
+      if (
+        e?.status === 409 &&
+        (e.code === 'stale_turn' || e.code === 'game_closed' || e.code === 'column_full') &&
+        navGen === gen
+      ) {
+        await funPage();
+      }
+      throw e;
+    }
+  };
+
+  const drop = (col) =>
+    act(() =>
+      refreshOnConflict(async () => {
+        await api(`/api/games/connect4/${game.id}/moves`, {
+          method: 'POST',
+          body: { col, expectedSeq: game.nextSeq },
+          idem: true,
+        });
+        if (navGen === gen) await funPage();
+      }),
+    );
+
+  const confirmSlot = h('span', { class: 'actions' });
+  const forfeitBtn =
+    isPlayer && game.state === 'open'
+      ? h(
+          'button',
+          {
+            type: 'button',
+            onclick: () => {
+              const cancel = h(
+                'button',
+                {
+                  type: 'button',
+                  onclick: () => {
+                    confirmSlot.replaceChildren(forfeitBtn);
+                    forfeitBtn.focus();
+                  },
+                },
+                'Cancel',
+              );
+              const confirm = h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'danger',
+                  onclick: () =>
+                    act(() =>
+                      refreshOnConflict(async () => {
+                        await api(`/api/games/connect4/${game.id}/forfeit`, {
+                          method: 'POST',
+                          body: {},
+                          idem: true,
+                        });
+                        if (navGen === gen) {
+                          await funPage();
+                          say('Forfeited the Connect Four game.');
+                        }
+                      }),
+                    ),
+                },
+                'Confirm forfeit',
+              );
+              confirmSlot.replaceChildren(confirm, cancel);
+              cancel.focus();
+            },
+          },
+          'Forfeit',
+        )
+      : null;
+  if (forfeitBtn) confirmSlot.append(forfeitBtn);
+
+  const controls = h(
+    'div',
+    {
+      class: 'c4-controls',
+      role: 'group',
+      'aria-label': `Drop a disc: ${nameOf(game.playerXId)} vs ${nameOf(game.playerOId)}`,
+    },
+    Array.from({ length: 7 }, (_, col) => {
+      const full = game.board[0]?.[col] !== null;
+      return h(
+        'button',
+        {
+          type: 'button',
+          class: 'c4-drop',
+          disabled: !myTurn || full,
+          'aria-label': full ? `Column ${col + 1} is full` : `Drop in column ${col + 1}`,
+          onclick: () => drop(col),
+        },
+        String(col + 1),
+      );
+    }),
+  );
+
+  const board = h(
+    'div',
+    {
+      class: 'c4-board',
+      role: 'table',
+      'aria-label': `Connect Four board: ${nameOf(game.playerXId)} vs ${nameOf(game.playerOId)}`,
+    },
+    game.board.map((row, r) =>
+      h(
+        'div',
+        { role: 'row', class: 'c4-row' },
+        row.map((cell, c) =>
+          h(
+            'div',
+            {
+              role: 'cell',
+              class: `c4-cell${cell === 'X' ? ' c4-x' : cell === 'O' ? ' c4-o' : ''}`,
+              'aria-label': `Row ${r + 1}, column ${c + 1}: ${cell ?? 'empty'}`,
+            },
+            cell ?? '',
+          ),
+        ),
+      ),
+    ),
+  );
+
+  return h(
+    'article',
+    { class: 'c4-game' },
+    h(
+      'div',
+      {},
+      h('strong', {}, `${nameOf(game.playerXId)} (X) vs ${nameOf(game.playerOId)} (O)`),
+      ' · ',
+      h('span', { class: 'muted' }, statusText),
+    ),
+    controls,
+    board,
+    forfeitBtn ? h('div', { class: 'actions' }, confirmSlot) : null,
   );
 }
 

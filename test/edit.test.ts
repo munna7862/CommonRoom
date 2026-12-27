@@ -119,7 +119,7 @@ describe('editing and deleting your own messages', () => {
     const gone = await post(asAgent(pip.token), work, 'Oops');
     await call(asAgent(pip.token), `/api/messages/${gone.id}/delete`, {});
     const backup = exportWorkspace(ctx.db);
-    expect(backup.schemaVersion).toBe(13);
+    expect(backup.schemaVersion).toBe(14);
     const fresh = openDb(':memory:');
     restoreWorkspace(fresh, backup, 'a-new-owner-password');
     expect(
