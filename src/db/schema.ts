@@ -284,5 +284,6 @@ export const MIGRATIONS: string[] = [
     audit_days INTEGER NOT NULL DEFAULT 90,
     updated_at TEXT NOT NULL
   );
+  CREATE INDEX audit_events_workspace_created ON audit_events(workspace_id, created_at);
   `,
 ];

@@ -80,9 +80,19 @@ export function updateRetentionSettings(
   now: Date,
 ): RetentionSettings {
   requireOwner(actor);
-  const body = (input ?? {}) as Record<string, unknown>;
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw badRequest('Invalid retention settings.');
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw badRequest('Send a JSON object with the retention windows to change.');
+  }
+  const body = input as Record<string, unknown>;
+  const allowedKeys = Object.keys(RETENTION_BOUNDS);
+  for (const key of Object.keys(body)) {
+    if (!allowedKeys.includes(key)) {
+      throw badRequest(`Unknown retention setting: ${key}.`);
+    }
+  }
+  const provided = allowedKeys.filter((k) => Object.hasOwn(body, k) && body[k] !== undefined);
+  if (provided.length === 0) {
+    throw badRequest('Nothing to change.');
   }
   const current = getRetentionSettings(db, actor.workspaceId);
   const pick = (key: keyof typeof RETENTION_BOUNDS): number => {

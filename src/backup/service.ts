@@ -257,6 +257,8 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
     if (tables[table].some((row) => row.workspace_id !== workspaceId))
       invalid('cross-workspace records');
   }
+  if (tables.retention_settings.length > 1)
+    invalid('at most one retention settings row is allowed');
   for (const rs of tables.retention_settings) {
     for (const [value, bounds] of [
       [rs.receipt_days, RETENTION_BOUNDS.receiptDays],
@@ -374,9 +376,10 @@ function validateBackup(db: Db, value: unknown): asserts value is WorkspaceBacku
  * Older files lack what was added since: schema 4 has no tasks.peer_id (no second opinion), schemas
  * 4 and 5 have no tasks.due_on (no due day), schemas before 8 have no pins and schemas before 9
  * no task checklists (nor task_events.check_id); schemas before 10 have no read markers;
- * schemas before 11 have no message edit or delete times. Schema 7 only added
- * the status table, which backups never carry. Fill these in as null or empty so an older backup
- * still restores; anything else about the file is checked as usual.
+ * schemas before 11 have no message edit or delete times; schemas before 12 have no
+ * retention_settings. Schema 7 only added the status table, which backups never carry.
+ * Fill these in as null or empty so an older backup still restores; anything else about the file
+ * is checked as usual.
  */
 function upgradeBackup(value: unknown): unknown {
   if (!plainObject(value) || !plainObject(value.tables)) return value;

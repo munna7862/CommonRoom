@@ -2537,10 +2537,16 @@ async function auditPage() {
           act(async () => {
             const body = {};
             for (const f of fields) body[f.key] = Number(f.input.value);
-            await api('/api/retention', { method: 'POST', body });
+            const res = await api('/api/retention', { method: 'POST', body });
+            if (gen !== navGen) return;
+            for (const f of fields) f.input.value = String(res.retention[f.key]);
+            try {
+              await load();
+            } catch {
+              // Retention already saved; keep confirmation visible.
+            }
             if (gen !== navGen) return;
             say('Saved retention settings.');
-            await load();
           });
         },
       },
