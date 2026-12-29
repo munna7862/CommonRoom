@@ -775,7 +775,49 @@ function safeGithubUrl(value) {
   }
 }
 
-async function workPage(taskId) {
+function repositoryIndex(tasks) {
+  // Only the tasks returned for this workspace contribute to options and counts.
+  const repos = new Map();
+  const groups = new Map();
+  for (const task of tasks) {
+    const href = safeGithubUrl(task.githubUrl);
+    const repo = href
+      ? new URL(href).pathname.split('/').slice(1, 3).join('/').toLowerCase()
+      : 'unlinked';
+    repos.set(task.id, repo);
+    if (!groups.has(repo)) groups.set(repo, []);
+    groups.get(repo).push(task);
+  }
+  return { repos, groups };
+}
+
+function repositoryOptions(groups) {
+  return [...groups.keys()]
+    .sort()
+    .map((repo) =>
+      h(
+        'option',
+        { value: repo },
+        (repo === 'unlinked' ? 'Unlinked' : repo) + ' (' + groups.get(repo).length + ')',
+      ),
+    );
+}
+
+const attentionFilters = {
+  review: (t) => t.state === 'in_review',
+  reviewable: (t) => t.state === 'in_review' && t.claimantId !== me.id,
+  waiting: waitingFor,
+  blocked: (t) => t.state === 'blocked',
+  handoff: (t) => t.state === 'needs_handoff',
+  done: (t) => t.state === 'done',
+};
+
+function workLink(repo, show) {
+  if (repo === 'all' && show === 'all') return '#/work';
+  return '#/work?' + new URLSearchParams({ repo, show });
+}
+
+async function workPage(taskId, params = new URLSearchParams()) {
   const gen = navGen;
   if (taskId) return taskPage(taskId);
   const { tasks } = await api('/api/tasks');
@@ -809,6 +851,8 @@ async function workPage(taskId) {
             },
             idem: true,
           });
+          if (gen !== navGen) return;
+          history.replaceState(null, '', '#/work');
           await workPage();
         });
       },
@@ -837,40 +881,47 @@ async function workPage(taskId) {
     h('option', { value: 'available' }, 'Available to claim'),
     h('option', { value: 'waiting' }, 'Waiting for a prerequisite'),
     h('option', { value: 'review' }, 'Waiting for review'),
+    h('option', { value: 'reviewable' }, 'You can review'),
+    h('option', { value: 'blocked' }, 'Blocked'),
+    h('option', { value: 'handoff' }, 'Needs handoff'),
+    h('option', { value: 'done' }, 'Done'),
     h('option', { value: 'stuck' }, 'Blocked or needs handoff'),
     h('option', { value: 'due' }, 'Due today or overdue'),
   );
-  // Only the tasks returned for this workspace contribute to options and counts.
-  const repos = new Map();
-  const counts = new Map();
-  for (const task of tasks) {
-    const href = safeGithubUrl(task.githubUrl);
-    const repo = href
-      ? new URL(href).pathname.split('/').slice(1, 3).join('/').toLowerCase()
-      : 'unlinked';
-    repos.set(task.id, repo);
-    counts.set(repo, (counts.get(repo) ?? 0) + 1);
-  }
+  const { repos, groups } = repositoryIndex(tasks);
   const repository = h(
     'select',
     { id: 'task-repository' },
     h('option', { value: 'all' }, 'All repositories and unlinked'),
-    [...counts.keys()]
-      .sort()
-      .map((repo) =>
-        h(
-          'option',
-          { value: repo },
-          `${repo === 'unlinked' ? 'Unlinked' : repo} (${counts.get(repo)})`,
-        ),
-      ),
+    repositoryOptions(groups),
   );
+  // A stale link must never silently show other projects.
+  repository.value = params.get('repo') ?? 'all';
+  show.value = params.get('show') ?? 'all';
+  if (
+    !repository.value ||
+    !show.value ||
+    params.getAll('repo').length > 1 ||
+    params.getAll('show').length > 1
+  ) {
+    return setPage(
+      gen,
+      'Work',
+      h(
+        'p',
+        {},
+        !repository.value ? 'Repository unavailable in this workspace.' : 'Unknown task filter.',
+      ),
+      h('a', { href: '#/work' }, 'Show all tasks'),
+    );
+  }
   const board = h('div', {});
   const summary = h('p', { class: 'muted', role: 'status' });
   const matches = (t) => {
     if (repository.value !== 'all' && repos.get(t.id) !== repository.value) return false;
     const q = search.value.trim().toLowerCase();
     if (q && !`${t.title} ${t.criteria}`.toLowerCase().includes(q)) return false;
+    if (Object.hasOwn(attentionFilters, show.value)) return attentionFilters[show.value](t);
     switch (show.value) {
       case 'open':
         return t.state !== 'done';
@@ -882,10 +933,6 @@ async function workPage(taskId) {
         );
       case 'available':
         return (t.state === 'todo' || t.state === 'needs_handoff') && !waitingFor(t);
-      case 'waiting':
-        return waitingFor(t);
-      case 'review':
-        return t.state === 'in_review';
       case 'due':
         return isDue(t);
       case 'stuck':
@@ -951,8 +998,12 @@ async function workPage(taskId) {
     );
   };
   search.addEventListener('input', draw);
-  show.addEventListener('change', draw);
-  repository.addEventListener('change', draw);
+  const changeFilter = () => {
+    history.replaceState(null, '', workLink(repository.value, show.value));
+    draw();
+  };
+  show.addEventListener('change', changeFilter);
+  repository.addEventListener('change', changeFilter);
   draw();
   const filters = tasks.length
     ? h(
@@ -962,12 +1013,12 @@ async function workPage(taskId) {
         search,
         h('label', { for: 'task-show' }, 'Show'),
         show,
-        counts.size > 1 || !counts.has('unlinked')
+        groups.size > 1 || !groups.has('unlinked') || repository.value === 'unlinked'
           ? [h('label', { for: 'task-repository' }, 'GitHub repository'), repository]
           : null,
       )
     : null;
-  setPage(
+  const shown = setPage(
     gen,
     'Work',
     form,
@@ -976,6 +1027,7 @@ async function workPage(taskId) {
     board,
     tasks.length ? null : h('p', { class: 'muted' }, 'No tasks yet.'),
   );
+  if (shown && filters && params.size) show.focus();
 }
 
 function waitingFor(task) {
@@ -2589,7 +2641,68 @@ function pulseActivityCard(id, heading, tasks, empty, detail) {
   );
 }
 
-async function pulsePage() {
+function repositoryCard(tasks, params) {
+  const { groups } = repositoryIndex(tasks);
+  const selected = params.get('repo');
+  if (selected !== null && (!groups.has(selected) || params.getAll('repo').length !== 1)) {
+    return h(
+      'section',
+      { class: 'card', 'aria-labelledby': 'repo-title' },
+      h('h2', { id: 'repo-title' }, 'Repository progress'),
+      h('p', {}, 'Repository unavailable in this workspace.'),
+      h('a', { href: '#/pulse' }, 'Reset repository'),
+    );
+  }
+  if (!tasks.length) return null;
+  const picker = h('select', { id: 'pulse-repository' }, repositoryOptions(groups));
+  if (selected) picker.value = selected;
+  const details = h('div', { class: 'repo-details' });
+  const summary = h('p', { class: 'pulse-detail', role: 'status' });
+  function draw() {
+    const repo = picker.value;
+    const items = groups.get(repo);
+    const count = (key) => items.filter(attentionFilters[key]).length;
+    const done = count('done');
+    summary.textContent = done + ' of ' + plural(items.length, 'tracked task') + ' done';
+    const action = (key, label) =>
+      h(
+        'a',
+        { href: workLink(repo, key) },
+        h('span', {}, label),
+        h('strong', {}, String(count(key))),
+      );
+    details.replaceChildren(
+      h('progress', { value: done, max: items.length, 'aria-label': 'Tracked tasks done' }),
+      h(
+        'div',
+        { class: 'repo-actions' },
+        action('review', 'Pending review'),
+        action('reviewable', 'You can review'),
+        action('waiting', 'Waiting for a prerequisite'),
+        action('blocked', 'Blocked'),
+        action('handoff', 'Needs handoff'),
+        action('done', 'Done'),
+      ),
+      h('a', { href: workLink(repo, 'all') }, 'All tracked tasks'),
+    );
+  }
+  picker.addEventListener('change', () => {
+    history.replaceState(null, '', '#/pulse?' + new URLSearchParams({ repo: picker.value }));
+    draw();
+  });
+  draw();
+  return h(
+    'section',
+    { class: 'card repo-progress', 'aria-labelledby': 'repo-title' },
+    h('h2', { id: 'repo-title' }, 'Repository progress'),
+    h('label', { for: 'pulse-repository' }, 'Repository'),
+    picker,
+    summary,
+    details,
+  );
+}
+
+async function pulsePage(params) {
   const gen = navGen;
   const [{ tasks }, inbox, cafe, { recap }, crew, st] = await Promise.all([
     api('/api/tasks'),
@@ -2600,7 +2713,7 @@ async function pulsePage() {
     me.role === 'owner' ? api('/api/statuses') : Promise.resolve(null),
   ]);
   const waiting = Object.values(inbox.unreadCounts ?? {}).reduce((a, b) => a + b, 0);
-  const reviews = tasks.filter((t) => t.state === 'in_review' && t.claimantId !== me.id);
+  const reviews = tasks.filter(attentionFilters.reviewable);
   const stuck = tasks.filter((t) => t.state === 'needs_handoff' || t.state === 'blocked');
   const attention = [...reviews, ...stuck];
   const dueNow = tasks.filter(isDue);
@@ -2637,16 +2750,31 @@ async function pulsePage() {
           {},
           waiting || attention.length
             ? 'Start with your inbox or open a task that needs attention.'
-            : 'No unread items, reviews, or blocked handoffs right now.',
+            : 'No unread items, reviews for you, blocks or handoffs right now.',
         ),
       ),
       h(
         'ul',
         { class: 'pulse-metrics', 'aria-label': 'Workspace counts', role: 'list' },
         metric(waiting, 'Waiting on you', 'Open your inbox', '#/inbox'),
-        metric(reviews.length, 'Ready for review', 'Open the Work board', '#/work'),
-        metric(stuck.length, 'Needs handoff or blocked', 'Open the Work board', '#/work'),
-        metric(dueNow.length, 'Due today or overdue', 'Open the Work board', '#/work'),
+        metric(
+          reviews.length,
+          'Ready for review',
+          'Open the Work board',
+          workLink('all', 'reviewable'),
+        ),
+        metric(
+          stuck.length,
+          'Needs handoff or blocked',
+          'Open the Work board',
+          workLink('all', 'stuck'),
+        ),
+        metric(
+          dueNow.length,
+          'Due today or overdue',
+          'Open the Work board',
+          workLink('all', 'due'),
+        ),
       ),
       h(
         'div',
@@ -2654,11 +2782,12 @@ async function pulsePage() {
         h(
           'div',
           { class: 'pulse-stack' },
+          repositoryCard(tasks, params),
           pulseActivityCard(
             'pulse-attention',
             'Needs attention',
             attention,
-            'No tasks need a review, handoff, or unblock right now.',
+            'No reviews for you, blocked tasks or handoffs right now.',
             (t) => [LABEL[t.state], t.claimantId ? ` · ${nameOf(t.claimantId)}` : ''],
           ),
           pulseActivityCard(
@@ -3001,17 +3130,18 @@ function route(hash) {
 
 async function render() {
   if (!me) return loginPage();
-  const [, page, id] = location.hash.split('/');
+  const [path, ...query] = location.hash.split('?');
+  const [, page, id] = path.split('/');
   const gen = ++navGen;
   say('');
   try {
-    if (page === 'work') await workPage(id);
+    if (page === 'work') await workPage(id, new URLSearchParams(query.join('?')));
     else if (page === 'fun') await funPage();
     else if (page === 'people') await peoplePage();
     else if (page === 'audit') await auditPage();
     else if (page === 'search') await searchPage();
     else if (page === 'inbox') await inboxPage();
-    else if (page === 'pulse') await pulsePage();
+    else if (page === 'pulse') await pulsePage(new URLSearchParams(query.join('?')));
     else if (page === 'approvals') await approvalsPage(id);
     else await roomsPage(id);
   } catch (e) {
