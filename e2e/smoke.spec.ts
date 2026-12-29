@@ -1254,3 +1254,118 @@ test('a waiting task links to the prerequisite and becomes claimable after compl
   await page.getByRole('link', { name: second }).click();
   await expect(page.getByRole('button', { name: 'Claim', exact: true })).toBeVisible();
 });
+
+test('Pulse repository progress opens exact Work filters and restores the selection', async ({
+  page,
+}, info) => {
+  const requests: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('github.com')) requests.push(req.url());
+  });
+  await signIn(page);
+  const tag = 'lens' + info.project.name + Date.now();
+  const repo = tag + '/client';
+  const post = async (path: string, data: Record<string, unknown>) => {
+    const res = await page.request.post('/api/tasks' + path, {
+      headers: { 'x-commonroom': '1', 'idempotency-key': crypto.randomUUID() },
+      data,
+    });
+    expect(res.ok(), path).toBe(true);
+    return (await res.json()).task;
+  };
+  const create = (label: string, group = repo) =>
+    post('', {
+      title: tag + label,
+      ...(group ? { githubUrl: 'https://github.com/' + group + '/issues/1' } : {}),
+    });
+  const override = async (label: string, state: string) => {
+    const task = await create(label);
+    await post('/' + task.id + '/override', { state, reason: 'Synthetic snapshot' });
+  };
+  const other = await create('Base', tag + '/server');
+  const dependent = await create('Wait', repo.toUpperCase());
+  await post('/' + dependent.id + '/prerequisite', {
+    version: dependent.version,
+    prerequisiteId: other.id,
+  });
+  await create('Offline', '');
+  await override('Done', 'done');
+  await override('Transfer', 'needs_handoff');
+  await override('Review', 'in_review');
+  for (const label of ['Mine', 'Stuck']) {
+    const t = await create(label);
+    const path = '/' + t.id;
+    const claim = await post(path + '/claim', { version: t.version });
+    const generation = claim.claimGeneration;
+    if (label === 'Mine') {
+      await post(path + '/evidence', { generation, body: 'Ready' });
+      await post(path + '/submit', { generation });
+    } else await post(path + '/block', { generation, reason: 'Waiting on access' });
+  }
+  await page.reload();
+  const panel = page.getByRole('region', { name: 'Repository progress' });
+  const select = panel.getByLabel('Repository', { exact: true });
+  await expect(select).toBeVisible();
+  await select.selectOption(repo);
+  await expect(panel.getByRole('progressbar')).toHaveAttribute('value', '1');
+  await expect(panel.getByRole('progressbar')).toHaveAttribute('max', '6');
+  await expect(panel.getByText('1 of 6 tracked tasks done')).toBeVisible();
+  await expect(panel.getByRole('link', { name: 'Pending review 2' })).toBeVisible();
+  await expect(panel.getByRole('link', { name: 'You can review 1' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Café today' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Crew' })).toBeVisible();
+  expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await noSeriousA11yIssues(page);
+  const links = page.locator('.task-title');
+  for (const [label, state, title] of [
+    ['You can review 1', 'reviewable', 'Review'],
+    ['Waiting for a prerequisite 1', 'waiting', 'Wait'],
+    ['Blocked 1', 'blocked', 'Stuck'],
+    ['Needs handoff 1', 'handoff', 'Transfer'],
+    ['Done 1', 'done', 'Done'],
+  ] as const) {
+    const link = panel.getByRole('link', { name: label, exact: true });
+    await link.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#task-show')).toHaveValue(state);
+    await expect(page.locator('#task-show')).toBeFocused();
+    await expect(page.locator('#task-repository')).toHaveValue(repo);
+    await expect(links).toHaveText([tag + title]);
+    await page.goBack();
+    await expect(select).toHaveValue(repo);
+  }
+  await panel.getByRole('link', { name: 'Pending review 2' }).click();
+  await expect(links).toHaveCount(2);
+  await page.getByLabel('Search tasks').fill(tag + 'Mine');
+  await expect(links).toHaveText([tag + 'Mine']);
+  await page.locator('#task-show').selectOption('blocked');
+  await expect(links).toHaveCount(0);
+  await page.reload();
+  await expect(links).toHaveText([tag + 'Stuck']);
+  await page.goBack();
+  await select.selectOption(tag + '/server');
+  await expect(panel.getByText('0 of 1 tracked task done')).toBeVisible();
+  await select.selectOption('unlinked');
+  await panel.getByRole('link', { name: 'All tracked tasks' }).click();
+  await expect(page.locator('#task-repository')).toHaveValue('unlinked');
+  await expect(page.getByRole('link', { name: tag + 'Offline' })).toBeVisible();
+  await page.getByLabel('New task').fill(tag + 'Added');
+  await page.getByRole('button', { name: 'Add task' }).click();
+  await expect(page).toHaveURL(/#\/work$/);
+  await expect(page.locator('#task-repository')).toHaveValue('all');
+  await expect(page.getByRole('link', { name: tag + 'Added' })).toBeVisible();
+  await page.goto('/#/pulse?repo=unlinked&repo=missing');
+  await expect(panel.getByText('Repository unavailable in this workspace.')).toBeVisible();
+  await expect(panel.getByRole('progressbar')).toHaveCount(0);
+  await panel.getByRole('link', { name: 'Reset repository' }).click();
+  await expect(select).toBeVisible();
+  await page.goto('/#/work?repo=missing%2Frepo&show=blocked');
+  await expect(page.getByText('Repository unavailable in this workspace.')).toBeVisible();
+  await expect(links).toHaveCount(0);
+  await page.goto('/#/work?repo=unlinked&show=unknown');
+  await expect(page.getByText('Unknown task filter.')).toBeVisible();
+  await expect(links).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Main' }).getByText('Work', { exact: true }).click();
+  await expect(page.locator('#task-repository')).toHaveValue('all');
+  expect(requests).toEqual([]);
+});
