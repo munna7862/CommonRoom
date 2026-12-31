@@ -1110,9 +1110,44 @@ function prerequisitePanel(task, run) {
   return panel;
 }
 
+function dependentPanel(task, dependents) {
+  if (!dependents.length) return null;
+  const done = task.state === 'done';
+  const preventsReopening = (item) => done && item.state !== 'todo';
+  const count = dependents.filter(preventsReopening).length;
+  const label = done ? 'Direct dependents' : 'Waiting on this task';
+  return h(
+    'details',
+    { class: 'card' },
+    h(
+      'summary',
+      {},
+      label + ' (' + dependents.length + ')' + (count ? ' · Blocking reopening: ' + count : ''),
+    ),
+    done ? h('p', {}, 'To reopen this task, all direct dependents must be in “To do”.') : null,
+    h(
+      'ul',
+      {},
+      dependents.map((item) =>
+        h(
+          'li',
+          {},
+          h(
+            'a',
+            { class: 'task-title', href: '#/work/' + encodeURIComponent(item.id) },
+            item.title,
+          ),
+          ' · ' + LABEL[item.state],
+          preventsReopening(item) ? ' · Prevents reopening' : null,
+        ),
+      ),
+    ),
+  );
+}
+
 async function taskPage(id) {
   const gen = navGen;
-  const { task: t, checklist, events } = await api(`/api/tasks/${id}`);
+  const { task: t, checklist, events, directDependents = [] } = await api(`/api/tasks/${id}`);
   if (gen !== navGen) return;
   const referenced = [t.createdBy, t.claimantId, t.peerId, ...events.map((ev) => ev.actorId)];
   if (referenced.some((mid) => mid && !members.has(mid))) {
@@ -1480,6 +1515,7 @@ async function taskPage(id) {
       h('div', { class: 'actions' }, buttons),
     ),
     prerequisitePanel(t, run),
+    dependentPanel(t, directDependents),
     compareSlot,
     checklistBlock(t, checklist, run),
     dueForm,
