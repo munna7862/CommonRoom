@@ -113,8 +113,43 @@ it('guards overrides in both directions and lets the owner retire completed link
   expect((await post(`/${a}/claim`, { version: 2 })).statusCode).toBe(200);
   expect((await change(b, 'todo')).statusCode).toBe(409);
   const done = (await change(a, 'done')).json().task;
-  expect((await change(b, 'todo')).statusCode).toBe(409);
+  const detail = await ctx.app.inject({
+    url: '/api/tasks/' + b,
+    headers: asHuman(ctx.ownerCookie),
+  });
+  expect(detail.json().directDependents).toEqual([{ id: a, title: 'A', state: 'done' }]);
+  const rejected = await change(b, 'todo');
+  expect(rejected.statusCode).toBe(409);
+  expect(rejected.json().error).toBe('dependent_started');
   expect((await set(a, null, done.version)).statusCode).toBe(200);
   expect((await change(b, 'todo')).statusCode).toBe(200);
   expect(exportWorkspace(ctx.db).tables.task_prerequisites).toEqual([]);
+});
+
+it('shows only current direct dependents to humans in the workspace', async () => {
+  const base = await task('Base'),
+    next = await task('Next'),
+    last = await task('Last'),
+    other = await task('Other');
+  const read = (id: string, headers: Record<string, string> = asHuman(ctx.ownerCookie)) =>
+    ctx.app.inject({ method: 'GET', url: '/api/tasks/' + id, headers });
+  const children = async () => (await read(base)).json().directDependents;
+  await set(next, base);
+  await set(last, next);
+  await set(other, base);
+  expect(await children()).toEqual([
+    { id: next, title: 'Next', state: 'todo' },
+    { id: other, title: 'Other', state: 'todo' },
+  ]);
+  const agent = await makeAgent(ctx, 'reader', 'Reader');
+  const response = await read(base, asAgent(agent.token));
+  expect(response.statusCode).toBe(200);
+  expect(response.json()).not.toHaveProperty('directDependents');
+  await set(other, next, 2);
+  expect(await children()).toEqual([{ id: next, title: 'Next', state: 'todo' }]);
+  await set(next, null, 2);
+  expect(await children()).toEqual([]);
+  ctx.db.prepare("INSERT INTO workspaces(id,name,created_at) VALUES ('other','Other','now')").run();
+  ctx.db.prepare("UPDATE tasks SET workspace_id='other' WHERE id=?").run(base);
+  expect((await read(base)).statusCode).toBe(404);
 });

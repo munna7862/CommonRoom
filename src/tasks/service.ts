@@ -447,7 +447,18 @@ export class TaskService {
         at: e.created_at,
         checkId: e.check_id,
       }));
-      return { task: view(t), checklist: this.checklist(t.id), events };
+      const detail = { task: view(t), checklist: this.checklist(t.id), events };
+      if (actor.kind !== 'human') return detail;
+      // The workspace graph has at most MAX_EDGES links. Include only immediate children.
+      const directDependents = this.db
+        .prepare(`
+          SELECT d.id, d.title, d.state FROM task_prerequisites e
+          JOIN tasks d ON d.workspace_id=e.workspace_id AND d.id=e.task_id
+          WHERE e.workspace_id=? AND e.prerequisite_id=?
+          ORDER BY d.state='todo', d.title COLLATE NOCASE, d.id
+        `)
+        .all(actor.workspaceId, t.id) as { id: string; title: string; state: TaskState }[];
+      return { ...detail, directDependents };
     })();
   }
 

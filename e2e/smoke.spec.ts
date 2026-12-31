@@ -1369,3 +1369,53 @@ test('Pulse repository progress opens exact Work filters and restores the select
   await expect(page.locator('#task-repository')).toHaveValue('all');
   expect(requests).toEqual([]);
 });
+
+test('direct dependents explain reopening and link back by keyboard', async ({ page }) => {
+  await signIn(page);
+  const post = async (path: string, data: Record<string, unknown>) => {
+    const response = await page.request.post('/api/tasks' + path, {
+      headers: { 'x-commonroom': '1', 'idempotency-key': crypto.randomUUID() },
+      data,
+    });
+    expect(response.ok(), path).toBe(true);
+    return (await response.json()).task;
+  };
+  const base = await post('', { title: 'Upstream' });
+  const title = '<b>Downstream</b> ' + 'a'.repeat(80);
+  const next = await post('', { title });
+  const linked = await post('/' + next.id + '/prerequisite', {
+    version: next.version,
+    prerequisiteId: base.id,
+  });
+  await page.goto('/#/work/' + base.id);
+  const open = async (label: string) => {
+    const summary = page.getByText(label, { exact: true });
+    await summary.focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('link', { name: title })).toBeFocused();
+  };
+  await open('Waiting on this task (1)');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(new RegExp('#/work/' + next.id + '$'));
+  await expect(page.getByRole('link', { name: 'Upstream', exact: true })).toBeVisible();
+  await post('/' + base.id + '/override', { state: 'done', reason: 'Synthetic completion' });
+  await post('/' + next.id + '/claim', { version: linked.version });
+  const sibling = await post('', { title: '! Another dependent' });
+  await post('/' + sibling.id + '/prerequisite', {
+    version: sibling.version,
+    prerequisiteId: base.id,
+  });
+  await page.getByRole('link', { name: 'Upstream', exact: true }).click();
+  await open('Direct dependents (2) · Blocking reopening: 1');
+  await expect(page.locator('li').filter({ hasText: '! Another dependent' })).toHaveText(
+    '! Another dependent · To do',
+  );
+  await expect(page.locator('li').filter({ hasText: title })).toContainText(
+    'In progress · Prevents reopening',
+  );
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+    true,
+  );
+  await noSeriousA11yIssues(page);
+});
