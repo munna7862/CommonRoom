@@ -1997,3 +1997,206 @@ test('late room post confirms server write but does not read or repaint the depa
     release();
   }
 });
+
+// Synthetic People-view navigation races: confirm the actual POST before allowing its
+// response back to the browser. Never inspect or print a pairing-code value.
+async function peopleFixture(page: Page, request: APIRequestContext, tag: string) {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const displayName = `Nav peer ${tag}`.slice(0, 40);
+  const handle = `nav-${tag}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-')
+    .slice(0, 31);
+  const response = await request.post('/api/agents', {
+    headers: owner,
+    data: { handle, displayName },
+  });
+  expect(response.ok()).toBe(true);
+  const { agent } = await response.json();
+  await page.goto('/#/people');
+  const card = page.locator('.person-card').filter({ hasText: displayName });
+  await expect(card).toBeVisible();
+  return { agent, owner, card, displayName };
+}
+
+async function pausePeopleResponse(page: Page, path: string, failure = false) {
+  let started = false;
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    `**${path}`,
+    async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      if (failure) {
+        started = true;
+        await gate;
+        await route.fulfill({
+          status: 409,
+          json: { error: 'conflict', message: 'Synthetic People conflict' },
+        });
+        return;
+      }
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      started = true;
+      await gate;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  return { wait: () => expect.poll(() => started).toBe(true), release };
+}
+
+async function leavePeopleForWork(
+  page: Page,
+  deferred: { wait: () => Promise<void>; release: () => void },
+) {
+  await deferred.wait();
+  await page.getByRole('link', { name: 'Work', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Work');
+  deferred.release();
+  await expect(page.locator('main')).not.toHaveAttribute('aria-busy', 'true');
+}
+
+test('late pairing response does not display a code on Work, but same-view pairing still displays', async ({
+  page,
+  request,
+}, info) => {
+  const { agent, card } = await peopleFixture(
+    page,
+    request,
+    `pair-${info.project.name}-${Date.now()}`,
+  );
+  const deferred = await pausePeopleResponse(page, `/api/agents/${agent.id}/pairing-code`);
+  try {
+    await card.getByRole('button', { name: 'Pairing code', exact: true }).click();
+    await leavePeopleForWork(page, deferred);
+    // Count only, not the synthetic code content.
+    await expect(page.locator('main .secret')).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Work');
+    await page.getByRole('link', { name: 'People', exact: true }).click();
+    await card.getByRole('button', { name: 'Pairing code', exact: true }).click();
+    await expect(page.locator('main .secret')).toHaveCount(1);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('People');
+  } finally {
+    deferred.release();
+  }
+});
+
+test('late People DM write is retained but never pulls navigation back to Rooms', async ({
+  page,
+  request,
+}, info) => {
+  const { agent, owner, displayName, card } = await peopleFixture(
+    page,
+    request,
+    `dm-${info.project.name}-${Date.now()}`,
+  );
+  const deferred = await pausePeopleResponse(page, '/api/dms');
+  try {
+    await card.getByRole('button', { name: 'Message', exact: true }).click();
+    await leavePeopleForWork(page, deferred);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Work');
+    expect(new URL(page.url()).hash).toBe('#/work');
+    const response = await request.get('/api/rooms', { headers: owner });
+    expect(response.ok()).toBe(true);
+    const { rooms } = await response.json();
+    expect(
+      rooms.some(
+        (r: { kind: string; members: string[] }) => r.kind === 'dm' && r.members.includes(agent.id),
+      ),
+    ).toBe(true);
+    await page.getByRole('link', { name: 'People', exact: true }).click();
+    await card.getByRole('button', { name: 'Message', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Rooms');
+    await expect(
+      page.getByRole('heading', { name: `DM with ${displayName}`, exact: true }),
+    ).toBeVisible();
+  } finally {
+    deferred.release();
+  }
+});
+
+test('late People status write is retained without repainting a newer Work view', async ({
+  page,
+  request,
+}, info) => {
+  // Use a dedicated synthetic human account so parallel desktop/mobile status
+  // changes do not hit the deliberate per-member one-minute limit.
+  await signIn(page);
+  const tag = `navstatus-${info.project.name}-${Date.now()}`.toLowerCase().slice(0, 31);
+  const password = 'synthetic-navigation-password';
+  const response = await page.request.post('/api/members', {
+    headers: { 'x-commonroom': '1' },
+    data: { handle: tag, displayName: tag, password },
+  });
+  expect(response.ok()).toBe(true);
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await page.getByLabel('Handle').fill(tag);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
+  await page.goto('/#/people');
+  const message = 'Synthetic committed status';
+  const deferred = await pausePeopleResponse(page, '/api/me/status');
+  try {
+    await page.getByRole('textbox', { name: 'Your status', exact: true }).fill(message);
+    await page.getByRole('button', { name: 'Save status', exact: true }).click();
+    await leavePeopleForWork(page, deferred);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Work');
+    expect(new URL(page.url()).hash).toBe('#/work');
+    await expect(page.locator('#status')).not.toContainText('Status saved');
+    const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+    const read = await request.get('/api/statuses', {
+      headers: { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' },
+    });
+    expect(read.ok()).toBe(true);
+    const { statuses } = await read.json();
+    expect(Object.values(statuses).some((s) => (s as { text: string }).text === message)).toBe(
+      true,
+    );
+    await page.getByRole('link', { name: 'People', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Your status', exact: true })).toHaveValue(
+      message,
+    );
+  } finally {
+    deferred.release();
+  }
+});
+
+test('stale People request error is not shown on Work, same-view error still explains failure', async ({
+  page,
+  request,
+}, info) => {
+  const { agent, card } = await peopleFixture(
+    page,
+    request,
+    `error-${info.project.name}-${Date.now()}`,
+  );
+  const path = `/api/agents/${agent.id}/pairing-code`;
+  const deferred = await pausePeopleResponse(page, path, true);
+  try {
+    await card.getByRole('button', { name: 'Pairing code', exact: true }).click();
+    await leavePeopleForWork(page, deferred);
+    await expect(page.locator('#status')).not.toContainText('Synthetic People conflict');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Work');
+    await page.getByRole('link', { name: 'People', exact: true }).click();
+    await page.route(
+      `**${path}`,
+      (route) =>
+        route.fulfill({
+          status: 409,
+          json: { error: 'conflict', message: 'Synthetic People conflict' },
+        }),
+      { times: 1 },
+    );
+    await card.getByRole('button', { name: 'Pairing code', exact: true }).click();
+    await expect(page.locator('#status')).toHaveText('Synthetic People conflict');
+  } finally {
+    deferred.release();
+  }
+});
