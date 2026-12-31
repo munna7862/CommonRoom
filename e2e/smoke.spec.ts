@@ -1251,6 +1251,9 @@ test('a waiting task links to the prerequisite and becomes claimable after compl
   await page.getByRole('button', { name: 'Submit', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Submit', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Back to the board' }).click();
+  await expect(page.locator('#task-show')).toHaveValue('waiting');
+  await expect(page.getByRole('link', { name: second })).toHaveCount(0);
+  await page.locator('#task-show').selectOption('available');
   await page.getByRole('link', { name: second }).click();
   await expect(page.getByRole('button', { name: 'Claim', exact: true })).toBeVisible();
 });
