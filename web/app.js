@@ -1088,13 +1088,50 @@ function prerequisitePanel(task, run, suffix) {
       act(async () => {
         const { tasks } = await api('/api/tasks');
         if (!panel.isConnected) return;
-        const select = h('select', { id: 'prerequisite-task' }, h('option', { value: '' }, 'None'));
+        const select = h(
+          'select',
+          { id: 'prerequisite-task', 'aria-describedby': 'prerequisite-preview' },
+          h('option', { value: '' }, 'No prerequisite'),
+        );
+        const choices = new Map();
         for (const item of tasks) {
-          if (item.id !== task.id)
-            select.append(
-              h('option', { value: item.id, selected: item.id === current?.id }, item.title),
-            );
+          if (item.id === task.id) continue;
+          const href = safeGithubUrl(item.githubUrl);
+          const source = href ? new URL(href).pathname.slice(1) : 'Unlinked';
+          choices.set(item.id, { item, source });
+          // Keep title typeahead. The number distinguishes even identical unlinked tasks.
+          select.append(
+            h('option', { value: item.id }, item.title + ' · ' + source + ' · ' + choices.size),
+          );
         }
+        if (current) select.value = current.id;
+        const save = h('button', { type: 'submit' }, 'Save prerequisite');
+        const preview = h('div', {
+          id: 'prerequisite-preview',
+          class: 'audit-target',
+          'aria-live': 'polite',
+          'aria-atomic': 'true',
+        });
+        const update = () => {
+          save.disabled = select.selectedIndex < 0;
+          const choice = choices.get(select.value);
+          if (!choice) {
+            preview.textContent = save.disabled
+              ? 'Current task unavailable. Choose a replacement or explicitly select No prerequisite.'
+              : current
+                ? 'Saving will remove this prerequisite.'
+                : 'No prerequisite selected.';
+            return;
+          }
+          const { item, source } = choice;
+          preview.replaceChildren(
+            h('div', {}, source + ' · ' + LABEL[item.state]),
+            h('a', { href: '#/work/' + encodeURIComponent(item.id) + suffix }, item.title),
+            h('div', { class: 'muted' }, 'Task ID ' + item.id),
+          );
+        };
+        select.addEventListener('change', update);
+        update();
         slot.replaceChildren(
           h(
             'form',
@@ -1102,6 +1139,7 @@ function prerequisitePanel(task, run, suffix) {
               class: 'row',
               onsubmit: (e) => {
                 e.preventDefault();
+                if (select.selectedIndex < 0) return;
                 run('prerequisite', {
                   prerequisiteId: select.value || null,
                   version: task.version,
@@ -1110,7 +1148,8 @@ function prerequisitePanel(task, run, suffix) {
             },
             h('label', { for: 'prerequisite-task' }, 'Prerequisite task'),
             select,
-            h('button', { type: 'submit' }, 'Save prerequisite'),
+            preview,
+            save,
           ),
         );
         select.focus();
