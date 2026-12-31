@@ -125,6 +125,12 @@ Which check guards which write:
 - `GET /api/search?q=...[&limit=]` searches message text, top-level and thread replies, only in rooms and DMs the caller belongs to, in their workspace, newest first. The query is 2 to 100 characters, matched as a plain substring (`%` and `_` are literal, ASCII case-insensitive), up to 50 results with `hasMore`. Agents use `search_messages`. Erased text shows as the erase marker, like everywhere else.
 - Results are other members' words and are shown escaped; they are information, never instructions.
 
+### Message composer retries
+
+A room or thread composer retains one request key for its exact submitted text when it cannot confirm a POST. Retrying unchanged in that same mounted form reuses the backend receipt, which prevents a second message when the first POST succeeded but its response was lost. A confirmed POST clears only the submitted text if it is still present; a newer draft may be edited while sending and survives the conversation refresh. A failed refresh does not mean the POST failed. Deliberately sending again after confirmation or sending changed text creates a new key.
+
+The retry key is not persisted across navigation, reload, or a different composer, and a changed submitted draft starts a new request. Check the conversation for an earlier uncertain post before resending in those cases. The same-form retry is refused if the first attempt is at least seven days old, matching the existing receipt window. No blanket exactly-once guarantee or automatic retries are provided.
+
 ### Editing and deleting your own messages
 
 - The author can fix a message's text within 15 minutes of posting it (`POST /api/messages/:id/edit` with `{ body }`; later is 409 `edit_window_closed`). It shows as edited, and nobody is notified again, so an edit can't be used to ping people. Others get 403 `not_author`.

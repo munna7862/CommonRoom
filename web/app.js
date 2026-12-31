@@ -69,10 +69,11 @@ function key() {
   return `ui-${crypto.randomUUID()}`;
 }
 
-async function api(path, { method = 'GET', body, idem = false } = {}) {
+async function api(path, { method = 'GET', body, idem = false, idemKey } = {}) {
   const headers = { 'x-commonroom': '1' };
   if (body !== undefined) headers['content-type'] = 'application/json';
-  if (idem) headers['idempotency-key'] = key();
+  if (idemKey) headers['idempotency-key'] = idemKey;
+  else if (idem) headers['idempotency-key'] = key();
   const res = await fetch(path, {
     method,
     headers,
@@ -89,12 +90,12 @@ async function api(path, { method = 'GET', body, idem = false } = {}) {
   return data;
 }
 
-async function act(fn) {
+async function act(fn, { editable } = {}) {
   if (busy) return;
   busy = true;
   const controls = [
     ...document.querySelectorAll('main button, main input, main textarea, main select'),
-  ].filter((el) => !el.disabled);
+  ].filter((el) => !el.disabled && el !== editable);
   for (const el of controls) el.disabled = true;
   main.setAttribute('aria-busy', 'true');
   say('');
@@ -347,7 +348,7 @@ function dmName(room) {
   return other ? nameOf(other) : 'you';
 }
 
-async function renderRoom(container, room, knownMuted) {
+async function renderRoom(container, room, knownMuted, getDraft) {
   if (!room.member) {
     container.replaceChildren(
       h('h2', {}, room.name),
@@ -439,30 +440,12 @@ async function renderRoom(container, room, knownMuted) {
     }
   };
   drawRoomActions();
-  const box = h('textarea', { id: 'compose', rows: 2, maxlength: 4000, required: true });
-  const form = h(
-    'form',
-    {
-      class: 'row',
-      onsubmit: (e) => {
-        e.preventDefault();
-        act(async () => {
-          await api(`/api/rooms/${room.id}/messages`, {
-            method: 'POST',
-            body: { body: box.value },
-            idem: true,
-          });
-          box.value = '';
-          await renderRoom(container, room, isMuted);
-        });
-      },
-    },
-    h('label', { for: 'compose', class: 'muted' }, 'Message'),
-    box,
-    h('button', { class: 'primary', type: 'submit' }, 'Post'),
+  const { box, form } = messageComposer(room, container, undefined, (draft) =>
+    renderRoom(container, room, isMuted, draft),
   );
   const feed = h('div', { role: 'log', 'aria-label': `Messages in ${roomLabel}` });
   for (const m of [...messages].reverse()) feed.append(messageView(m, room, container));
+  const draft = getDraft?.();
   container.replaceChildren(
     h('h2', {}, roomLabel),
     isMuted
@@ -477,6 +460,7 @@ async function renderRoom(container, room, knownMuted) {
     feed,
     form,
   );
+  restoreMessageDraft(box, draft);
   // Only now that they can see them: read up to the newest message (the list is oldest first).
   // It never blocks the page.
   const newest = messages.at(-1);
@@ -660,9 +644,14 @@ function react(m, emoji, on, room, container) {
   });
 }
 
-async function showThread(root, room, container) {
+async function showThread(root, room, container, getDraft) {
+  const gen = navGen;
   const { messages } = await api(`/api/messages/${root.id}/thread`);
-  const box = h('textarea', { id: 'reply', rows: 2, maxlength: 4000, required: true });
+  if (gen !== navGen || !container.isConnected) return;
+  const { box, form } = messageComposer(room, container, root.id, (draft) =>
+    showThread(root, room, container, draft),
+  );
+  const draft = getDraft?.();
   container.replaceChildren(
     h('h2', {}, 'Thread'),
     h('button', { onclick: () => act(() => renderRoom(container, room)) }, `Back to ${room.name}`),
@@ -680,27 +669,96 @@ async function showThread(root, room, container) {
         m.deletedAt ? h('p', { class: 'muted' }, 'Message deleted') : h('p', {}, m.body),
       ),
     ),
-    h(
-      'form',
-      {
-        class: 'row',
-        onsubmit: (e) => {
-          e.preventDefault();
-          act(async () => {
-            await api(`/api/rooms/${room.id}/messages`, {
-              method: 'POST',
-              body: { body: box.value, threadRootId: root.id },
-              idem: true,
-            });
-            await showThread(root, room, container);
-          });
-        },
-      },
-      h('label', { for: 'reply', class: 'muted' }, 'Reply'),
-      box,
-      h('button', { class: 'primary', type: 'submit' }, 'Reply'),
-    ),
+    form,
   );
+  restoreMessageDraft(box, draft);
+}
+
+// Only one mounted composer owns the pending request identity. The API's receipt is
+// retained for seven days; we never silently retry a same-key submission beyond that.
+const MESSAGE_RECEIPT_MS = 7 * 24 * 60 * 60 * 1000;
+
+function readMessageDraft(box) {
+  return {
+    value: box.value,
+    focused: document.activeElement === box,
+    start: box.selectionStart,
+    end: box.selectionEnd,
+    direction: box.selectionDirection,
+  };
+}
+
+function restoreMessageDraft(box, draft) {
+  if (!draft) return;
+  box.value = draft.value;
+  if (draft.focused) {
+    box.focus();
+    box.setSelectionRange(draft.start, draft.end, draft.direction);
+  }
+}
+
+function messageComposer(room, container, threadRootId, refresh) {
+  const gen = navGen;
+  const id = threadRootId ? 'reply' : 'compose';
+  const box = h('textarea', { id, rows: 2, maxlength: 4000, required: true });
+  let pending;
+  const current = () => gen === navGen && container.isConnected && box.isConnected;
+  const form = h(
+    'form',
+    {
+      class: 'row',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const submitted = box.value;
+        // act() synchronously blocks a second submit while allowing a newer draft.
+        act(
+          async () => {
+            if (!current()) return;
+            if (!pending || pending.body !== submitted) {
+              pending = { body: submitted, key: key(), startedAt: Date.now() };
+            } else if (Date.now() - pending.startedAt >= MESSAGE_RECEIPT_MS) {
+              throw new Error(
+                'This retry is past the receipt window. Reopen the conversation and check whether the message arrived before sending again.',
+              );
+            }
+            try {
+              await api(`/api/rooms/${room.id}/messages`, {
+                method: 'POST',
+                body: threadRootId ? { body: submitted, threadRootId } : { body: submitted },
+                idemKey: pending.key,
+              });
+            } catch (error) {
+              if (!current()) return;
+              if (!error.status || error.status >= 500) {
+                error.message =
+                  'Could not confirm the post. Retry unchanged in this composer to reuse its request key. Changing the draft or reopening this view starts a new request; check whether the earlier message arrived first.';
+              }
+              throw error;
+            }
+            // A confirmed POST consumes this request identity, not any newer draft.
+            pending = undefined;
+            if (!current()) return;
+            if (box.value === submitted) box.value = '';
+            try {
+              // Capture the latest text/focus just before replacing the old form, not
+              // before the asynchronous read: editing can continue through the refresh.
+              await refresh(() => readMessageDraft(box));
+            } catch (error) {
+              if (!current()) return;
+              error.message =
+                'Message posted, but could not refresh the conversation. Any newer draft is still here.';
+              throw error;
+            }
+          },
+          { editable: box },
+        );
+      },
+    },
+    h('label', { for: id, class: 'muted' }, threadRootId ? 'Reply' : 'Message'),
+    box,
+    h('button', { class: 'primary', type: 'submit' }, threadRootId ? 'Reply' : 'Post'),
+  );
+  return { box, form };
 }
 
 // ---------- work ----------
