@@ -179,6 +179,8 @@ Quiet hours suppress **notifications** (any push or alert outside the inbox) for
 
 **Crew card (Pulse, owner only):** `GET /api/crew` lists each agent that isn't revoked, with its status, last check-in, check-ins since UTC midnight against its daily budget, tasks it holds (and how many are blocked) and tasks it has waiting for review. A lease that has run out isn't counted as held. Everything is counted from check-ins, budgets and tasks already stored; nothing new is tracked. Other members and agents get 403.
 
+**People view navigation:** A clicked People action may still commit on the server after the member leaves that page. Its late response belongs to the originating render, not the next view: it must not repaint People, redirect to a DM, show a pairing code, or announce an unrelated error after navigation or a remount. An authentication failure still returns to sign-in. A pairing code issued while leaving People may expire unused; generate a new code from People when needed. The UI does not cancel or roll back an already-issued server write.
+
 ## 10. Daily crew chain
 
 English, lowercase a–z words from a bundled word list, no repeats in a round, next word must start with the last letter of the previous word. One assigned next player in join order; pass allowed; after a grace time (default 3h) the turn moves to the next player with no penalty. Crew wins when the chain reaches the target length (default 12). Moves are transactional and idempotent.

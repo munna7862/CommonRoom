@@ -90,8 +90,8 @@ async function api(path, { method = 'GET', body, idem = false, idemKey } = {}) {
   return data;
 }
 
-async function act(fn, { editable } = {}) {
-  if (busy) return;
+async function act(fn, { editable, current } = {}) {
+  if (busy || (current && !current())) return;
   busy = true;
   const controls = [
     ...document.querySelectorAll('main button, main input, main textarea, main select'),
@@ -102,6 +102,9 @@ async function act(fn, { editable } = {}) {
   try {
     await fn();
   } catch (e) {
+    // A view-scoped action may finish after navigation. Authentication failures
+    // still require sign-in; other stale errors do not belong to the new view.
+    if (current && !current() && e.status !== 401) return;
     say(e.message);
     if (e.status === 401) route('#/login');
   } finally {
@@ -2207,8 +2210,14 @@ async function searchPage() {
 
 // ---------- people ----------
 
+// People mutations can complete after a navigation or a replacement of the same
+// page. Their server writes stay committed, but the old view must not draw, route,
+// show secrets or announce errors into the new one.
+const onPeopleRoute = () => location.hash.split('?')[0].split('/')[1] === 'people';
+const peopleAct = (current, fn) => act(fn, { current });
+
 /** The status-line form for yourself, at the top of People. */
-function myStatusForm(current) {
+function myStatusForm(current, isCurrent) {
   const input = h('input', {
     id: 'my-status',
     maxlength: 80,
@@ -2216,8 +2225,9 @@ function myStatusForm(current) {
     placeholder: 'e.g. Reviewing the menu, back at 18:00 UTC',
   });
   const save = (text) =>
-    act(async () => {
+    peopleAct(isCurrent, async () => {
       await api('/api/me/status', { method: 'POST', body: { text } });
+      if (!isCurrent()) return;
       say(text ? 'Status saved. It stops showing after 24 hours.' : 'Status cleared.');
       await peoplePage();
     });
@@ -2242,13 +2252,17 @@ const statusLine = (st) =>
   st ? h('div', { class: 'status-line' }, `“${st.text}” · ${ago(st.setAt)}`) : null;
 
 async function peoplePage() {
+  if (!onPeopleRoute()) return;
   const gen = navGen;
   const [, { statuses }, { mutes }] = await Promise.all([
     loadMembers(),
     api('/api/statuses'),
     api('/api/mutes'),
   ]);
-  if (gen !== navGen) return;
+  if (gen !== navGen || !onPeopleRoute()) return;
+  let mount;
+  const isCurrent = () =>
+    gen === navGen && onPeopleRoute() && mount?.isConnected && main.contains(mount);
   const mutedPeople = new Set(
     mutes.filter((m) => m.targetType === 'principal').map((m) => m.targetId),
   );
@@ -2259,24 +2273,35 @@ async function peoplePage() {
     const isMuted = mutedPeople.has(m.id);
     if (owner && m.kind === 'agent' && m.status !== 'revoked') {
       buttons.push(
-        h('button', { onclick: () => act(() => pairing(m)) }, 'Pairing code'),
-        h('button', { onclick: () => act(() => budgetForm(m, slot)) }, 'Budgets'),
+        h(
+          'button',
+          { onclick: () => peopleAct(isCurrent, () => pairing(m, isCurrent)) },
+          'Pairing code',
+        ),
+        h(
+          'button',
+          { onclick: () => peopleAct(isCurrent, () => budgetForm(m, slot, isCurrent)) },
+          'Budgets',
+        ),
         m.status === 'active'
-          ? h('button', { onclick: () => agentStatus(m, 'pause') }, 'Pause')
-          : h('button', { onclick: () => agentStatus(m, 'resume') }, 'Resume'),
+          ? h('button', { onclick: () => agentStatus(m, 'pause', isCurrent) }, 'Pause')
+          : h('button', { onclick: () => agentStatus(m, 'resume', isCurrent) }, 'Resume'),
         h(
           'button',
           {
             onclick: () =>
+              isCurrent() &&
               confirm(`Revoke ${m.displayName}? Its tokens stop working.`) &&
-              agentStatus(m, 'revoke'),
+              agentStatus(m, 'revoke', isCurrent),
           },
           'Revoke',
         ),
       );
     }
     if (m.id !== me.id && m.status === 'active') {
-      buttons.push(h('button', { onclick: () => act(() => openDm(m)) }, 'Message'));
+      buttons.push(
+        h('button', { onclick: () => peopleAct(isCurrent, () => openDm(m, isCurrent)) }, 'Message'),
+      );
     }
     if (m.id !== me.id && (m.status !== 'revoked' || isMuted)) {
       buttons.push(
@@ -2286,12 +2311,12 @@ async function peoplePage() {
             type: 'button',
             'aria-label': isMuted ? `Unmute ${m.displayName}` : `Mute ${m.displayName}`,
             onclick: () =>
-              act(async () => {
+              peopleAct(isCurrent, async () => {
                 await api(isMuted ? '/api/mutes/remove' : '/api/mutes', {
                   method: 'POST',
                   body: { targetType: 'principal', targetId: m.id },
                 });
-                if (gen !== navGen) return;
+                if (!isCurrent()) return;
                 say(isMuted ? `Unmuted ${m.displayName}.` : `Muted ${m.displayName}.`);
                 await peoplePage();
               }),
@@ -2306,7 +2331,7 @@ async function peoplePage() {
         {
           type: 'button',
           'aria-label': `Erase ${m.displayName}`,
-          onclick: () => eraseForm(m, slot, eraseBtn, gen),
+          onclick: () => eraseForm(m, slot, eraseBtn, isCurrent),
         },
         'Erase',
       );
@@ -2334,7 +2359,7 @@ async function peoplePage() {
       slot,
     );
   });
-  const forms = owner ? [addAgentForm(), addHumanForm()] : [];
+  const forms = owner ? [addAgentForm(isCurrent), addHumanForm(isCurrent)] : [];
   const auditLink = owner
     ? h(
         'div',
@@ -2348,11 +2373,13 @@ async function peoplePage() {
         h('a', { href: '#/audit' }, 'Open audit log'),
       )
     : null;
-  setPage(gen, 'People', myStatusForm(statuses[me.id]), ...cards, auditLink, ...forms);
+  mount = myStatusForm(statuses[me.id], isCurrent);
+  setPage(gen, 'People', mount, ...cards, auditLink, ...forms);
 }
 
 /** Owner-only member content erasure with typed handle confirmation. */
-function eraseForm(m, slot, returnFocusTo, gen) {
+function eraseForm(m, slot, returnFocusTo, isCurrent) {
+  if (!isCurrent() || !slot.isConnected) return;
   const inputId = `erase-${m.id}-handle`;
   const confirmInput = h('input', {
     id: inputId,
@@ -2372,14 +2399,12 @@ function eraseForm(m, slot, returnFocusTo, gen) {
       onsubmit: (e) => {
         e.preventDefault();
         if (confirmInput.value !== m.handle) return;
-        act(async () => {
+        peopleAct(isCurrent, async () => {
           const { erased } = await api(`/api/members/${m.id}/erase`, {
             method: 'POST',
             body: { confirmHandle: confirmInput.value },
           });
-          if (gen !== navGen) return;
-          await peoplePage();
-          if (gen !== navGen) return;
+          if (!isCurrent()) return;
           const pl = (n, one, many) => `${n} ${n === 1 ? one : many}`;
           const parts = [
             pl(erased.messages, 'message', 'messages'),
@@ -2389,6 +2414,7 @@ function eraseForm(m, slot, returnFocusTo, gen) {
             pl(erased.handedOff, 'task handed off', 'tasks handed off'),
           ];
           say(`Erased ${m.displayName} (${parts.join(', ')}).`);
+          await peoplePage();
         });
       },
     },
@@ -2409,6 +2435,7 @@ function eraseForm(m, slot, returnFocusTo, gen) {
         {
           type: 'button',
           onclick: () => {
+            if (!isCurrent() || !slot.isConnected) return;
             slot.replaceChildren();
             returnFocusTo.focus();
           },
@@ -2421,18 +2448,18 @@ function eraseForm(m, slot, returnFocusTo, gen) {
   confirmInput.focus();
 }
 
-function agentStatus(m, path) {
-  act(async () => {
+function agentStatus(m, path, isCurrent) {
+  peopleAct(isCurrent, async () => {
     await api(`/api/agents/${m.id}/${path}`, { method: 'POST', body: {} });
+    if (!isCurrent()) return;
     await peoplePage();
   });
 }
 
 /** Owner edits one agent's limits. Quiet hours are kept as a preference; nothing is pushed. */
-async function budgetForm(m, slot) {
-  const gen = navGen;
+async function budgetForm(m, slot, isCurrent) {
   const { budget } = await api(`/api/agents/${m.id}/budget`);
-  if (navGen !== gen) return;
+  if (!isCurrent() || !slot.isConnected) return;
   const num = (key, label, min, max) => {
     const id = `budget-${m.id}-${key}`;
     const input = h('input', {
@@ -2460,13 +2487,13 @@ async function budgetForm(m, slot) {
       'aria-label': `Budgets for ${m.displayName}`,
       onsubmit: (e) => {
         e.preventDefault();
-        act(async () => {
+        peopleAct(isCurrent, async () => {
           const body = {};
           for (const f of fields) body[f.key] = Number(f.input.value);
           body.quietStart = qs.value || null;
           body.quietEnd = qe.value || null;
           await api(`/api/agents/${m.id}/budget`, { method: 'POST', body });
-          if (navGen !== gen) return;
+          if (!isCurrent() || !slot.isConnected) return;
           say(`Saved budgets for ${m.displayName}.`);
           slot.replaceChildren();
         });
@@ -2487,15 +2514,25 @@ async function budgetForm(m, slot) {
       'div',
       { class: 'actions' },
       h('button', { class: 'primary', type: 'submit' }, 'Save budgets'),
-      h('button', { type: 'button', onclick: () => slot.replaceChildren() }, 'Cancel'),
+      h(
+        'button',
+        {
+          type: 'button',
+          onclick: () => {
+            if (isCurrent() && slot.isConnected) slot.replaceChildren();
+          },
+        },
+        'Cancel',
+      ),
     ),
   );
   slot.replaceChildren(form);
   fields[0].input.focus();
 }
 
-async function pairing(m) {
+async function pairing(m, isCurrent) {
   const r = await api(`/api/agents/${m.id}/pairing-code`, { method: 'POST', body: {} });
+  if (!isCurrent()) return;
   const code = r.code;
   main.prepend(
     h(
@@ -2508,12 +2545,13 @@ async function pairing(m) {
   );
 }
 
-async function openDm(m) {
+async function openDm(m, isCurrent) {
   const { room } = await api('/api/dms', { method: 'POST', body: { principalId: m.id } });
+  if (!isCurrent()) return;
   route(`#/rooms/${room.id}`);
 }
 
-function addAgentForm() {
+function addAgentForm(isCurrent) {
   const handle = h('input', { id: 'agent-handle', required: true });
   const name = h('input', { id: 'agent-name', required: true });
   return h(
@@ -2522,11 +2560,12 @@ function addAgentForm() {
       class: 'stack card',
       onsubmit: (e) => {
         e.preventDefault();
-        act(async () => {
+        peopleAct(isCurrent, async () => {
           await api('/api/agents', {
             method: 'POST',
             body: { handle: handle.value.trim(), displayName: name.value.trim() },
           });
+          if (!isCurrent()) return;
           await peoplePage();
         });
       },
@@ -2540,7 +2579,7 @@ function addAgentForm() {
   );
 }
 
-function addHumanForm() {
+function addHumanForm(isCurrent) {
   const handle = h('input', { id: 'human-handle', required: true });
   const name = h('input', { id: 'human-name', required: true });
   const pw = h('input', {
@@ -2556,7 +2595,7 @@ function addHumanForm() {
       class: 'stack card',
       onsubmit: (e) => {
         e.preventDefault();
-        act(async () => {
+        peopleAct(isCurrent, async () => {
           await api('/api/members', {
             method: 'POST',
             body: {
@@ -2566,6 +2605,7 @@ function addHumanForm() {
             },
           });
           pw.value = '';
+          if (!isCurrent()) return;
           await peoplePage();
         });
       },
