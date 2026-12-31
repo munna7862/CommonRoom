@@ -812,14 +812,27 @@ const attentionFilters = {
   done: (t) => t.state === 'done',
 };
 
-function workLink(repo, show) {
-  if (repo === 'all' && show === 'all') return '#/work';
-  return '#/work?' + new URLSearchParams({ repo, show });
+function workLink(repo, show, taskId) {
+  const path = taskId ? '#/work/' + encodeURIComponent(taskId) : '#/work';
+  if (repo === 'all' && show === 'all') return path;
+  return path + '?' + new URLSearchParams({ repo, show });
+}
+
+// Keep only board filters. Preserve duplicates so the board can reject ambiguous links.
+function boardSuffix(params) {
+  const filters = new URLSearchParams();
+  for (const [key, value] of params) {
+    if (key !== 'repo' && key !== 'show') continue;
+    // Never copy oversized fragments into every dependent link. Fail closed on return.
+    if (filters.size >= 2 || value.length > 300) return '?show=';
+    filters.append(key, value);
+  }
+  return filters.size ? '?' + filters : '';
 }
 
 async function workPage(taskId, params = new URLSearchParams()) {
   const gen = navGen;
-  if (taskId) return taskPage(taskId);
+  if (taskId) return taskPage(taskId, boardSuffix(params));
   const { tasks } = await api('/api/tasks');
   const title = h('input', { id: 'title', maxlength: 200, required: true });
   const criteria = h('textarea', { id: 'criteria', rows: 2, maxlength: 2000 });
@@ -957,7 +970,11 @@ async function workPage(taskId, params = new URLSearchParams()) {
           h(
             'div',
             { class: `card task-card s-${t.state}` },
-            h('a', { class: 'task-title', href: `#/work/${t.id}` }, t.title),
+            h(
+              'a',
+              { class: 'task-title', href: workLink(repository.value, show.value, t.id) },
+              t.title,
+            ),
             h(
               'div',
               { class: 'task-meta' },
@@ -1034,7 +1051,7 @@ function waitingFor(task) {
   return task.prerequisite?.done === false;
 }
 
-function prerequisitePanel(task, run) {
+function prerequisitePanel(task, run, suffix) {
   const current = task.prerequisite;
   const editable =
     task.state === 'todo' &&
@@ -1049,7 +1066,7 @@ function prerequisitePanel(task, run) {
           'p',
           {},
           waitingFor(task) ? 'Waiting for ' : 'Completed prerequisite ',
-          h('a', { href: '#/work/' + encodeURIComponent(current.id) }, current.title),
+          h('a', { href: '#/work/' + encodeURIComponent(current.id) + suffix }, current.title),
         )
       : null,
   );
@@ -1110,7 +1127,7 @@ function prerequisitePanel(task, run) {
   return panel;
 }
 
-function dependentPanel(task, dependents) {
+function dependentPanel(task, dependents, suffix) {
   if (!dependents.length) return null;
   const done = task.state === 'done';
   const preventsReopening = (item) => done && item.state !== 'todo';
@@ -1134,7 +1151,7 @@ function dependentPanel(task, dependents) {
           {},
           h(
             'a',
-            { class: 'task-title', href: '#/work/' + encodeURIComponent(item.id) },
+            { class: 'task-title', href: '#/work/' + encodeURIComponent(item.id) + suffix },
             item.title,
           ),
           ' · ' + LABEL[item.state],
@@ -1145,7 +1162,7 @@ function dependentPanel(task, dependents) {
   );
 }
 
-async function taskPage(id) {
+async function taskPage(id, suffix) {
   const gen = navGen;
   const { task: t, checklist, events, directDependents = [] } = await api(`/api/tasks/${id}`);
   if (gen !== navGen) return;
@@ -1157,7 +1174,8 @@ async function taskPage(id) {
   const run = (path, body) =>
     act(async () => {
       await api(`/api/tasks/${t.id}/${path}`, { method: 'POST', body, idem: true });
-      await taskPage(t.id);
+      if (gen !== navGen) return;
+      await taskPage(t.id, suffix);
     });
   const mine = t.claimantId === me.id;
   const g = t.claimGeneration;
@@ -1378,7 +1396,7 @@ async function taskPage(id) {
                       idem: true,
                     });
                     if (gen !== navGen) return;
-                    await taskPage(t.id);
+                    await taskPage(t.id, suffix);
                     if (gen !== navGen) return;
                     say(`Overrode task state to ${LABEL[nextState]}.`);
                   });
@@ -1477,7 +1495,7 @@ async function taskPage(id) {
   setPage(
     gen,
     t.title,
-    h('p', {}, h('a', { href: '#/work' }, 'Back to the board')),
+    h('p', {}, h('a', { href: '#/work' + suffix }, 'Back to the board')),
     h(
       'div',
       { class: `card task-head s-${t.state}` },
@@ -1514,8 +1532,8 @@ async function taskPage(id) {
       })(),
       h('div', { class: 'actions' }, buttons),
     ),
-    prerequisitePanel(t, run),
-    dependentPanel(t, directDependents),
+    prerequisitePanel(t, run, suffix),
+    dependentPanel(t, directDependents, suffix),
     compareSlot,
     checklistBlock(t, checklist, run),
     dueForm,

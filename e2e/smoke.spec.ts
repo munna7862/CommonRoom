@@ -1251,6 +1251,9 @@ test('a waiting task links to the prerequisite and becomes claimable after compl
   await page.getByRole('button', { name: 'Submit', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Submit', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Back to the board' }).click();
+  await expect(page.locator('#task-show')).toHaveValue('waiting');
+  await expect(page.getByRole('link', { name: second })).toHaveCount(0);
+  await page.locator('#task-show').selectOption('available');
   await page.getByRole('link', { name: second }).click();
   await expect(page.getByRole('button', { name: 'Claim', exact: true })).toBeVisible();
 });
@@ -1418,4 +1421,102 @@ test('direct dependents explain reopening and link back by keyboard', async ({ p
     true,
   );
   await noSeriousA11yIssues(page);
+});
+
+test('Back to the board keeps filters through dependency links, reload and claim', async ({
+  page,
+}, info) => {
+  await signIn(page);
+  const tag = 'return-' + info.project.name + Date.now();
+  const repo = tag + '/client';
+  const post = async (path: string, data: Record<string, unknown>) => {
+    const response = await page.request.post('/api/tasks' + path, {
+      headers: { 'x-commonroom': '1', 'idempotency-key': crypto.randomUUID() },
+      data,
+    });
+    expect(response.ok(), path).toBe(true);
+    return (await response.json()).task;
+  };
+  const base = await post('', {
+    title: tag + ' Base',
+    githubUrl: 'https://github.com/' + tag + '/server/issues/1',
+  });
+  const child = await post('', {
+    title: tag + ' Private search',
+    githubUrl: 'https://github.com/' + repo + '/issues/2',
+  });
+  await post('/' + child.id + '/prerequisite', { version: child.version, prerequisiteId: base.id });
+  const filters = '?repo=' + encodeURIComponent(repo) + '&show=waiting';
+  await page.goto('/#/work' + filters);
+  await page.locator('#task-search').fill('Private search');
+  const link = (name: string) => page.getByRole('link', { name, exact: true });
+  await expect(link(child.title)).toHaveAttribute('href', '#/work/' + child.id + filters);
+  await link(child.title).click();
+  await link(base.title).click();
+  await page.reload();
+  await page.getByRole('button', { name: 'Claim', exact: true }).click();
+  await expect(page.getByLabel('Evidence')).toBeVisible();
+  const back = link('Back to the board');
+  await expect(back).toHaveAttribute('href', '#/work' + filters);
+  await page.getByText('Waiting on this task (1)', { exact: true }).click();
+  await link(child.title).click();
+  await expect(link(base.title)).toBeVisible();
+  await back.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#task-show')).toHaveValue('waiting');
+  await expect(page.locator('#task-repository')).toHaveValue(repo);
+  await expect(page.locator('#task-search')).toHaveValue('');
+  await expect(page.locator('.task-title')).toHaveText([child.title]);
+  await link(child.title).click();
+  await post('/' + base.id + '/override', { state: 'done', reason: 'Completed elsewhere' });
+  await back.click();
+  await expect(page.locator('#task-show')).toHaveValue('waiting');
+  await expect(page.locator('#task-repository')).toHaveValue(repo);
+  await expect(page.getByText(/No tasks match/)).toBeVisible();
+  const detail = '/#/work/' + child.id;
+  await page.goto(detail + '?repo=' + 'a'.repeat(301));
+  await expect(back).toHaveAttribute('href', '#/work?show=');
+  await page.goto(detail + '?repo=all&repo=unlinked&extra=ignored');
+  await expect(back).toHaveAttribute('href', '#/work?repo=all&repo=unlinked');
+  await back.click();
+  await expect(page.locator('.task-title')).toHaveCount(0);
+  await expect(link('Show all tasks')).toBeVisible();
+  await page.goto(detail);
+  await expect(back).toHaveAttribute('href', '#/work');
+});
+
+test('a late claim response cannot repaint a filtered board after Back', async ({ page }, info) => {
+  await signIn(page);
+  const repo = 'late-' + info.project.name + Date.now() + '/client';
+  const result = await page.request.post('/api/tasks', {
+    headers: { 'x-commonroom': '1', 'idempotency-key': crypto.randomUUID() },
+    data: { title: repo, githubUrl: 'https://github.com/' + repo + '/issues/1' },
+  });
+  expect(result.ok()).toBe(true);
+  const { task } = await result.json();
+  await page.goto('/#/work?repo=' + encodeURIComponent(repo) + '&show=available');
+  await page.getByRole('link', { name: repo, exact: true }).click();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let committed = false;
+  await page.route('**/api/tasks/' + task.id + '/claim', async (route) => {
+    const response = await route.fetch();
+    committed = response.ok();
+    await held;
+    await route.fulfill({ response });
+  });
+  try {
+    await page.getByRole('button', { name: 'Claim', exact: true }).click();
+    await expect.poll(() => committed).toBe(true);
+    await page.getByRole('link', { name: 'Back to the board' }).click();
+    await expect(page.getByText(/No tasks match/)).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(page.locator('main')).not.toHaveAttribute('aria-busy', 'true');
+  await expect(page.locator('#task-show')).toHaveValue('available');
+  await expect(page.locator('#task-repository')).toHaveValue(repo);
+  await expect(page.getByText(/No tasks match/)).toBeVisible();
 });
