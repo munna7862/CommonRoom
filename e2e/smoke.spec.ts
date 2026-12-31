@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, type Page, test } from '@playwright/test';
+import { type APIRequestContext, expect, type Page, test } from '@playwright/test';
 
 // Synthetic owner made by `cli.js init` in CI. Never a real account.
 const HANDLE = process.env.COMMONROOM_OWNER_HANDLE ?? 'admin';
@@ -1727,4 +1727,273 @@ test('Send back retains the reason on a rejected review and uses the viewed revi
     reason: note,
   };
   expect(writes).toEqual([expected, expected]);
+});
+
+// Each retry test has its own synthetic room. Verify persisted API results rather than
+// counting only what's drawn in the browser, and never log credential or receipt values.
+async function retryRoom(page: Page, request: APIRequestContext, tag: string) {
+  await signIn(page);
+  const session = (await page.context().cookies()).find((c) => c.name === 'cr_session');
+  const owner = { cookie: `cr_session=${session?.value}`, 'x-commonroom': '1' };
+  const made = await request.post('/api/rooms', {
+    headers: owner,
+    data: { name: `Retry ${tag}`.slice(0, 40) },
+  });
+  expect(made.ok()).toBe(true);
+  const { room } = await made.json();
+  const path = `/api/rooms/${room.id}/messages`;
+  const count = async (body: string) => {
+    const response = await request.get(path, { headers: owner });
+    expect(response.ok()).toBe(true);
+    const { messages } = await response.json();
+    return messages.filter((m: { body: string }) => m.body === body).length;
+  };
+  await page.goto(`/#/rooms/${room.id}`);
+  await expect(page.getByLabel('Message', { exact: true })).toBeVisible();
+  return { owner, path, count };
+}
+
+test('room message retry reuses a receipt after lost response and separates new sends', async ({
+  page,
+  request,
+}, info) => {
+  const { path, count } = await retryRoom(page, request, `post-${info.project.name}-${Date.now()}`);
+  const draft = page.getByLabel('Message', { exact: true });
+  const post = page.getByRole('button', { name: 'Post', exact: true });
+  const requests: { key: string; replayed: boolean }[] = [];
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    requests.push({
+      key: route.request().headers()['idempotency-key'],
+      replayed: response.headers()['idempotent-replayed'] === 'true',
+    });
+    // The real server commits first; only the browser's receipt of the answer fails.
+    if ([1, 4, 6].includes(requests.length)) await route.abort('failed');
+    else await route.fulfill({ response });
+  });
+  await draft.fill('Synthetic retry message');
+  await post.click();
+  await expect(post).toBeEnabled();
+  const uncertainty = await page.locator('#status').textContent();
+  await expect(draft).toHaveValue('Synthetic retry message');
+  expect(await count('Synthetic retry message')).toBe(1);
+  await post.click();
+  await expect(draft).toHaveValue('');
+  expect(typeof requests[0]?.key).toBe('string');
+  expect(requests[1]?.key === requests[0]?.key).toBe(true);
+  expect(requests[1]?.replayed).toBe(true);
+  expect(await count('Synthetic retry message')).toBe(1);
+  expect(uncertainty).toContain('Could not confirm');
+  await expect(post).toBeEnabled();
+
+  // This is an intentional new send, even though the text is the same.
+  await draft.fill('Synthetic retry message');
+  await post.click();
+  await expect(draft).toHaveValue('');
+  expect(requests[2]?.key === requests[1]?.key).toBe(false);
+  expect(requests[2]?.replayed).toBe(false);
+  expect(await count('Synthetic retry message')).toBe(2);
+  await expect(post).toBeEnabled();
+
+  // A changed draft is a new request. The old ambiguous send may already exist.
+  await draft.fill('Synthetic possibly sent');
+  await post.click();
+  await expect(post).toBeEnabled();
+  await expect(page.locator('#status')).toContainText('Changing');
+  await draft.fill('Synthetic changed draft');
+  await post.click();
+  await expect(draft).toHaveValue('');
+  expect(requests[4]?.key === requests[3]?.key).toBe(false);
+  expect(requests[4]?.replayed).toBe(false);
+  expect(await count('Synthetic possibly sent')).toBe(1);
+  expect(await count('Synthetic changed draft')).toBe(1);
+  await expect(post).toBeEnabled();
+
+  // Same form, but the original receipt window has elapsed. Do not silently resubmit.
+  await draft.fill('Synthetic old uncertain message');
+  await post.click();
+  await expect(post).toBeEnabled();
+  await page.evaluate(() => {
+    const now = Date.now;
+    Date.now = () => now() + 7 * 24 * 60 * 60 * 1000;
+  });
+  await post.click();
+  await expect(page.locator('#status')).toContainText('past the receipt window');
+  await expect(draft).toHaveValue('Synthetic old uncertain message');
+  expect(requests).toHaveLength(6);
+  expect(await count('Synthetic old uncertain message')).toBe(1);
+});
+
+test('thread retry shares the same receipt logic and confirmed reply survives refresh failure', async ({
+  page,
+  request,
+}, info) => {
+  const { owner, path } = await retryRoom(
+    page,
+    request,
+    `thread-${info.project.name}-${Date.now()}`,
+  );
+  const root = await request.post(path, { headers: owner, data: { body: 'Synthetic retry root' } });
+  expect(root.ok()).toBe(true);
+  const rootId = (await root.json()).message.id;
+  const threadPath = `/api/messages/${rootId}/thread`;
+  const count = async (body: string) => {
+    const response = await request.get(threadPath, { headers: owner });
+    expect(response.ok()).toBe(true);
+    const { messages } = await response.json();
+    return messages.filter((m: { body: string }) => m.body === body).length;
+  };
+  await page.reload();
+  await page
+    .getByRole('article')
+    .filter({ hasText: 'Synthetic retry root' })
+    .getByRole('button', { name: 'Reply', exact: true })
+    .click();
+  const draft = page.getByLabel('Reply', { exact: true });
+  const reply = page.getByRole('button', { name: 'Reply', exact: true });
+  const requests: { key: string; replayed: boolean }[] = [];
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    requests.push({
+      key: route.request().headers()['idempotency-key'],
+      replayed: response.headers()['idempotent-replayed'] === 'true',
+    });
+    if (requests.length === 1) await route.abort('failed');
+    else await route.fulfill({ response });
+  });
+  await draft.fill('Synthetic reply retry');
+  await reply.click();
+  await expect(reply).toBeEnabled();
+  await expect(draft).toHaveValue('Synthetic reply retry');
+  expect(await count('Synthetic reply retry')).toBe(1);
+  await reply.click();
+  await expect(draft).toHaveValue('');
+  expect(typeof requests[0]?.key).toBe('string');
+  expect(requests[1]?.key === requests[0]?.key).toBe(true);
+  expect(requests[1]?.replayed).toBe(true);
+  expect(await count('Synthetic reply retry')).toBe(1);
+  await expect(reply).toBeEnabled();
+  await expect(page.getByText('Synthetic reply retry', { exact: true })).toBeVisible();
+
+  await page.route(`**${threadPath}`, (route) => route.abort('failed'), { times: 1 });
+  await draft.fill('Synthetic confirmed reply');
+  await reply.click();
+  await expect(reply).toBeEnabled();
+  // POST was confirmed, even though the thread refresh failed. Do not retain sent text.
+  expect(await count('Synthetic confirmed reply')).toBe(1);
+  await expect(draft).toHaveValue('');
+  await expect(page.locator('#status')).toContainText('posted');
+  await expect(page.locator('#status')).toContainText('refresh');
+});
+
+test('room composer keeps newer draft during delayed posting and refresh, with no second in-flight send', async ({
+  page,
+  request,
+}, info) => {
+  const { path, count } = await retryRoom(
+    page,
+    request,
+    `typing-${info.project.name}-${Date.now()}`,
+  );
+  const draft = page.getByLabel('Message', { exact: true });
+  const post = page.getByRole('button', { name: 'Post', exact: true });
+  let posts = 0;
+  let reading = false;
+  let releasePost: () => void = () => {};
+  let releaseRead: () => void = () => {};
+  const postGate = new Promise<void>((resolve) => {
+    releasePost = resolve;
+  });
+  const readGate = new Promise<void>((resolve) => {
+    releaseRead = resolve;
+  });
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    posts += 1;
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    await postGate;
+    await route.fulfill({ response });
+  });
+  await page.route(`**${path}?*`, async (route) => {
+    reading = true;
+    const response = await route.fetch();
+    await readGate;
+    await route.fulfill({ response });
+  });
+  try {
+    await draft.fill('Synthetic original draft');
+    await post.click();
+    await expect.poll(() => posts).toBe(1);
+    await expect(post).toBeDisabled();
+    // The composer stays editable while the response is pending.
+    await expect(draft).toBeEditable();
+    await draft.fill('Synthetic newer draft');
+    // A second form submission (e.g. a competing keyboard activation) must be ignored.
+    await draft.evaluate((input: HTMLTextAreaElement) => {
+      input.form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(posts).toBe(1);
+    releasePost();
+    await expect.poll(() => reading).toBe(true);
+    await draft.fill('Synthetic latest draft');
+    releaseRead();
+    await expect(page.getByRole('log')).toContainText('Synthetic original draft');
+    await expect(draft).toHaveValue('Synthetic latest draft');
+    await expect(draft).toBeFocused();
+    await expect(post).toBeEnabled();
+    expect(posts).toBe(1);
+    expect(await count('Synthetic original draft')).toBe(1);
+    expect(await count('Synthetic newer draft')).toBe(0);
+    expect(await count('Synthetic latest draft')).toBe(0);
+  } finally {
+    releasePost();
+    releaseRead();
+  }
+});
+
+test('late room post confirms server write but does not read or repaint the departed view', async ({
+  page,
+  request,
+}, info) => {
+  const { path, count } = await retryRoom(
+    page,
+    request,
+    `leave-${info.project.name}-${Date.now()}`,
+  );
+  let posting = false;
+  let readsAfterPost = 0;
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    posting = true;
+    await gate;
+    await route.fulfill({ response });
+  });
+  page.on('request', (r) => {
+    if (posting && r.method() === 'GET' && new URL(r.url()).pathname === path) readsAfterPost += 1;
+  });
+  try {
+    await page.getByLabel('Message', { exact: true }).fill('Synthetic departed post');
+    await page.getByRole('button', { name: 'Post', exact: true }).click();
+    await expect.poll(() => posting).toBe(true);
+    await page.getByRole('link', { name: 'People', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('People');
+    release();
+    await expect(page.locator('main')).not.toHaveAttribute('aria-busy', 'true');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('People');
+    expect(readsAfterPost).toBe(0);
+    expect(await count('Synthetic departed post')).toBe(1);
+  } finally {
+    release();
+  }
 });
