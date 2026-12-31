@@ -1234,7 +1234,9 @@ test('a waiting task links to the prerequisite and becomes claimable after compl
   await page.getByRole('link', { name: second }).click();
   await page.getByRole('button', { name: 'Set prerequisite' }).click();
   const select = page.getByLabel('Prerequisite task');
-  await select.selectOption({ label: first });
+  await select.selectOption({
+    label: await select.getByRole('option', { name: first }).innerText(),
+  });
   await page.getByRole('button', { name: 'Save prerequisite' }).click();
   await expect(page.getByText('Waiting for', { exact: false }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Claim', exact: true })).toHaveCount(0);
@@ -1519,4 +1521,84 @@ test('a late claim response cannot repaint a filtered board after Back', async (
   await expect(page.locator('#task-show')).toHaveValue('available');
   await expect(page.locator('#task-repository')).toHaveValue(repo);
   await expect(page.getByText(/No tasks match/)).toBeVisible();
+});
+
+test('prerequisite choices distinguish repeated titles, repositories and clearing', async ({
+  page,
+}, info) => {
+  await signIn(page);
+  const external: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('github.com')) external.push(req.url());
+  });
+  const tag = 'pick-' + info.project.name + Date.now();
+  const create = async (title: string, repo?: string) => {
+    const res = await page.request.post('/api/tasks', {
+      headers: { 'x-commonroom': '1', 'idempotency-key': crypto.randomUUID() },
+      data: {
+        title,
+        ...(repo ? { githubUrl: 'https://github.com/' + tag + '/' + repo + '/issues/23' } : {}),
+      },
+    });
+    expect(res.ok()).toBe(true);
+    return (await res.json()).task;
+  };
+  const title = '<b>' + tag + '</b>' + 'x'.repeat(76);
+  const a = await create(title, 'client');
+  const b = await create(title, 'server');
+  const none = await create('None');
+  const other = await create('None');
+  const child = await create('Downstream ' + tag);
+  await page.goto('/#/work/' + child.id);
+  await page.getByRole('button', { name: 'Set prerequisite' }).click();
+  const select = page.getByLabel('Prerequisite task', { exact: true });
+  await expect(select).toBeFocused();
+  const option = (id: string) => select.locator('option[value="' + id + '"]');
+  await expect(option(child.id)).toHaveCount(0);
+  await expect(option(a.id)).toContainText(tag + '/client/issues/23');
+  await expect(option(b.id)).toContainText(tag + '/server/issues/23');
+  expect(await option(none.id).textContent()).not.toBe(await option(other.id).textContent());
+  const preview = page.locator('#prerequisite-preview');
+  const save = page.getByRole('button', { name: 'Save prerequisite' });
+  const edit = page.getByRole('button', { name: 'Change prerequisite' });
+  await page.keyboard.press('ArrowDown');
+  await expect(preview.getByRole('link')).toBeVisible();
+  await select.selectOption(b.id);
+  await expect(preview).toContainText(tag + '/server/issues/23');
+  await expect(preview.getByRole('link', { name: title })).toHaveAttribute(
+    'href',
+    '#/work/' + b.id,
+  );
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+    true,
+  );
+  await noSeriousA11yIssues(page);
+  await save.click();
+  await edit.click();
+  await expect(select).toHaveValue(b.id);
+  await select.selectOption(none.id);
+  await save.click();
+  await edit.click();
+  await expect(select).toHaveValue(none.id);
+  // Simulate an incomplete candidate list without changing the saved link.
+  await page.reload();
+  await expect(edit).toBeVisible();
+  await page.route(
+    '**/api/tasks',
+    async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.tasks = body.tasks.filter((item: { id: string }) => item.id !== none.id);
+      await route.fulfill({ response, json: body });
+    },
+    { times: 1 },
+  );
+  await edit.click();
+  await expect(preview).toContainText('unavailable');
+  await expect(save).toBeDisabled();
+  await select.selectOption('');
+  await expect(preview).toContainText('remove this prerequisite');
+  await save.click();
+  await expect(page.getByRole('button', { name: 'Set prerequisite' })).toBeVisible();
+  expect(external).toEqual([]);
 });
