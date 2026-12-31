@@ -830,11 +830,40 @@ function boardSuffix(params) {
   return filters.size ? '?' + filters : '';
 }
 
+// Match the API's trimmed length check without clipping pasted text.
+function taskField(control, name, max) {
+  const message = h('div', { id: control.id + '-hint', role: 'status' });
+  control.setAttribute('aria-describedby', message.id);
+  const hint = 'Maximum ' + max + ' characters.';
+  const reset = () => {
+    control.removeAttribute('aria-invalid');
+    message.textContent = hint;
+  };
+  reset();
+  control.addEventListener('input', () => {
+    if (control.hasAttribute('aria-invalid')) reset();
+  });
+  return {
+    message,
+    read() {
+      const value = control.value.trim();
+      if (value && value.length <= max) return value;
+      control.setAttribute('aria-invalid', 'true');
+      message.textContent = value
+        ? name + ' must be at most ' + max + ' characters.'
+        : name + ' is required.';
+      control.focus();
+      return null;
+    },
+  };
+}
+
 async function workPage(taskId, params = new URLSearchParams()) {
   const gen = navGen;
   if (taskId) return taskPage(taskId, boardSuffix(params));
   const { tasks } = await api('/api/tasks');
-  const title = h('input', { id: 'title', maxlength: 200, required: true });
+  const title = h('input', { id: 'title', required: true });
+  const titleField = taskField(title, 'Title', 120);
   const criteria = h('textarea', { id: 'criteria', rows: 2, maxlength: 2000 });
   const review = h('input', { id: 'review', type: 'checkbox', checked: true });
   const peer = peerSelect('peer');
@@ -851,11 +880,13 @@ async function workPage(taskId, params = new URLSearchParams()) {
       class: 'stack card',
       onsubmit: (e) => {
         e.preventDefault();
+        const value = titleField.read();
+        if (!value) return;
         act(async () => {
           await api('/api/tasks', {
             method: 'POST',
             body: {
-              title: title.value,
+              title: value,
               criteria: criteria.value,
               reviewRequired: review.checked,
               ...(review.checked && peer.value ? { peerId: peer.value } : {}),
@@ -872,6 +903,7 @@ async function workPage(taskId, params = new URLSearchParams()) {
     },
     h('label', { for: 'title' }, 'New task'),
     title,
+    titleField.message,
     h('label', { for: 'criteria' }, 'Done when'),
     criteria,
     h('label', {}, review, ' Needs a review before it is done'),
@@ -1219,6 +1251,57 @@ async function taskPage(id, suffix) {
   const mine = t.claimantId === me.id;
   const g = t.claimGeneration;
   const evidence = h('textarea', { id: 'evidence', rows: 2, maxlength: 4000 });
+  const actions = h('div', { class: 'actions' });
+  const reasonButton = (label, question, max, send) => {
+    const trigger = h('button', { type: 'button', onclick: open }, label);
+    function open() {
+      const input = h('textarea', { id: 'task-reason', rows: 3, required: true });
+      const field = taskField(input, 'Reason', max);
+      const cancel = () => {
+        if (busy) return;
+        actions.replaceChildren(...buttons);
+        trigger.focus();
+      };
+      const form = h(
+        'form',
+        {
+          class: 'stack',
+          onkeydown: (event) => {
+            if (event.key === 'Escape' && !event.isComposing) {
+              event.preventDefault();
+              cancel();
+            }
+          },
+          onsubmit: async (event) => {
+            event.preventDefault();
+            const reason = field.read();
+            if (!reason) return;
+            await send(reason);
+            // A rejected write leaves this draft mounted. Restore focus lost while busy.
+            if (gen === navGen && input.isConnected && document.activeElement === document.body)
+              input.focus();
+          },
+        },
+        h('label', { for: input.id }, question),
+        input,
+        field.message,
+        h(
+          'small',
+          { class: 'muted' },
+          'Leaving this task or saving another change discards this draft.',
+        ),
+        h(
+          'div',
+          { class: 'actions' },
+          h('button', { type: 'submit' }, 'Confirm ' + label),
+          h('button', { type: 'button', onclick: cancel }, 'Cancel'),
+        ),
+      );
+      actions.replaceChildren(form);
+      input.focus();
+    }
+    return trigger;
+  };
   const buttons = [];
   if (!waitingFor(t) && (t.state === 'todo' || t.state === 'needs_handoff')) {
     buttons.push(
@@ -1233,13 +1316,8 @@ async function taskPage(id, suffix) {
     buttons.push(
       h('button', { onclick: () => run('renew', { generation: g }) }, 'Renew lease'),
       h('button', { onclick: () => run('submit', { generation: g }) }, 'Submit'),
-      h(
-        'button',
-        {
-          onclick: () =>
-            run('block', { generation: g, reason: prompt('What is it blocked on?') ?? '' }),
-        },
-        'Block',
+      reasonButton('Block', 'What is it blocked on?', 500, (reason) =>
+        run('block', { generation: g, reason }),
       ),
       h('button', { onclick: () => run('release', { generation: g }) }, 'Hand off'),
     );
@@ -1261,21 +1339,17 @@ async function taskPage(id, suffix) {
         },
         'Approve',
       ),
-      h(
-        'button',
-        {
-          onclick: () =>
-            run('review', {
-              decision: 'return',
-              version: t.version,
-              evidenceRevision: t.evidenceRevision,
-              reason: prompt('What needs changing?') ?? '',
-            }),
-        },
-        'Send back',
+      reasonButton('Send back', 'What needs changing?', 1000, (reason) =>
+        run('review', {
+          decision: 'return',
+          version: t.version,
+          evidenceRevision: t.evidenceRevision,
+          reason,
+        }),
       ),
     );
   }
+  actions.append(...buttons);
   const canPickPeer =
     t.reviewRequired && t.state !== 'done' && (me.role === 'owner' || t.createdBy === me.id);
   const peerPick = canPickPeer ? peerSelect('peer-pick', t.peerId, t.claimantId) : null;
@@ -1569,7 +1643,7 @@ async function taskPage(id, suffix) {
             )
           : null;
       })(),
-      h('div', { class: 'actions' }, buttons),
+      actions,
     ),
     prerequisitePanel(t, run, suffix),
     dependentPanel(t, directDependents, suffix),

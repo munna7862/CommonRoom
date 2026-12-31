@@ -1602,3 +1602,129 @@ test('prerequisite choices distinguish repeated titles, repositories and clearin
   await expect(page.getByRole('button', { name: 'Set prerequisite' })).toBeVisible();
   expect(external).toEqual([]);
 });
+
+test('task title and Block keep invalid drafts local and Cancel sends nothing', async ({
+  page,
+}, info) => {
+  await signIn(page);
+  await page.goto('/#/work');
+  const writes: string[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().includes('/api/tasks')) writes.push(r.url());
+  });
+  const tag = info.project.name + Date.now();
+  const title = tag.padEnd(120, 't');
+  const field = page.getByLabel('New task');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await field.fill(title + 'x');
+  await button('Add task').click();
+  await expect(field).toHaveValue(title + 'x');
+  await expect(field).toBeFocused();
+  await expect(field).toHaveAttribute('aria-invalid', 'true');
+  expect(writes).toEqual([]);
+  await field.fill(' ' + title + ' ');
+  await button('Add task').click();
+  await page.getByRole('link', { name: title, exact: true }).click();
+  await button('Claim').click();
+  const block = button('Block');
+  const reason = page.getByLabel('What is it blocked on?');
+  await block.click();
+  await expect(reason).toBeFocused();
+  await reason.fill('draft');
+  await page.keyboard.press('Escape');
+  await expect(block).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(reason).toHaveValue('');
+  await button('Cancel').click();
+  await expect(block).toBeFocused();
+  await block.click();
+  for (const invalid of ['   ', 'x'.repeat(501)]) {
+    await reason.fill(invalid);
+    await button('Confirm Block').click();
+    await expect(reason).toHaveValue(invalid);
+    await expect(reason).toBeFocused();
+    await expect(reason).toHaveAttribute('aria-invalid', 'true');
+  }
+  expect(writes).toHaveLength(2);
+  await noSeriousA11yIssues(page);
+  const note = 'x'.repeat(500);
+  await reason.fill(' ' + note + ' ');
+  await button('Confirm Block').click();
+  await expect(button('Resume')).toBeVisible();
+  await expect(page.getByText(note, { exact: true })).toBeVisible();
+  expect(writes).toHaveLength(3);
+});
+
+test('Send back retains the reason on a rejected review and uses the viewed revision', async ({
+  page,
+  request,
+}, info) => {
+  await signIn(page);
+  const tag = 'r' + info.project.name[0] + Date.now();
+  const ownerPost = async (path: string, data: Record<string, unknown>) => {
+    const response = await page.request.post('/api/' + path, {
+      headers: { 'x-commonroom': '1', 'idempotency-key': crypto.randomUUID() },
+      data,
+    });
+    expect(response.ok(), path).toBe(true);
+    return response.json();
+  };
+  const { agent } = await ownerPost('agents', { handle: tag, displayName: tag });
+  const { code } = await ownerPost('agents/' + agent.id + '/pairing-code', {});
+  const token = (await (await request.post('/api/agents/pair', { data: { code } })).json()).token;
+  const { task } = await ownerPost('tasks', { title: tag });
+  const agentPost = async (path: string, data: Record<string, unknown>) => {
+    const response = await request.post('/api/tasks/' + task.id + '/' + path, {
+      headers: { authorization: 'Bearer ' + token, 'idempotency-key': crypto.randomUUID() },
+      data,
+    });
+    expect(response.ok(), path).toBe(true);
+    return (await response.json()).task;
+  };
+  const generation = (await agentPost('claim', { version: task.version })).claimGeneration;
+  await agentPost('evidence', { generation, body: 'Synthetic evidence' });
+  const review = await agentPost('submit', { generation });
+  await page.goto('/#/work/' + task.id);
+  const path = '/api/tasks/' + task.id + '/review';
+  const writes: unknown[] = [];
+  page.on('request', (r) => {
+    if (r.url().endsWith(path)) writes.push(r.postDataJSON());
+  });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('Send back').click();
+  const reason = page.getByLabel('What needs changing?');
+  await expect(reason).toBeFocused();
+  await button('Cancel').click();
+  await expect(button('Send back')).toBeFocused();
+  await button('Send back').click();
+  await expect(button('Approve')).toHaveCount(0);
+  const confirm = button('Confirm Send back');
+  const note = 'z'.repeat(1000);
+  await reason.fill(note + 'x');
+  await confirm.click();
+  await expect(reason).toHaveAttribute('aria-invalid', 'true');
+  expect(writes).toHaveLength(0);
+  await reason.fill(note);
+  await page.route(
+    '**' + path,
+    (route) =>
+      route.fulfill({
+        status: 409,
+        json: { error: 'stale_version', message: 'Synthetic review conflict' },
+      }),
+    { times: 1 },
+  );
+  await confirm.click();
+  await expect(page.locator('#status')).toHaveText('Synthetic review conflict');
+  await expect(reason).toHaveValue(note);
+  await expect(reason).toBeFocused();
+  await confirm.click();
+  await expect(page.getByText(note, { exact: true })).toBeVisible();
+  const expected = {
+    decision: 'return',
+    version: review.version,
+    evidenceRevision: review.evidenceRevision,
+    reason: note,
+  };
+  expect(writes).toEqual([expected, expected]);
+});
